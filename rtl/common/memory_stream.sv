@@ -36,7 +36,12 @@ module memory_stream #(parameter COUNT = 16)
     output reg [31:0]   chunk_address,
     output      [7:0]   chunk_select,
 
-    output              busy
+    output              busy,
+    // 1 = l'ultimo LOAD ha trovato un header di sotto-slot NON valido (magic
+    // assente): sotto-slot mai scritto -> nessuno scatter fatto. Latchato fino
+    // al load successivo; chi sequenzia il restore lo usa per NON applicare
+    // (e non resettare la CPU) dopo un caricamento a vuoto.
+    output reg          slot_empty
 );
 
     typedef enum
@@ -106,6 +111,7 @@ module memory_stream #(parameter COUNT = 16)
             query_req <= 0;
             chunk_index <= 0;
             is_reading <= 0;
+            slot_empty <= 0;
         end
         else begin
             case (state)
@@ -130,6 +136,7 @@ module memory_stream #(parameter COUNT = 16)
                         state <= READ_HEADER;
                         is_reading <= 1;
                         ddr.acquire <= 1;
+                        slot_empty <= 0;   // nuovo load: azzera il flag
                     end else if (write_start) begin
                         state <= READ_HEADER;
                         is_reading <= 0;
@@ -152,8 +159,23 @@ module memory_stream #(parameter COUNT = 16)
                             header_data <= ddr.rdata;
 
                             if (is_reading) begin
-                                end_addr <= current_addr + { ddr.rdata[61:32], 2'b00 };
-                                state <= READ_MEM_REQ;
+                                // Valida l'header del sotto-slot prima di applicarlo:
+                                //  - magic bit[63:62]==2'b11 (lo scrive il save; un
+                                //    sotto-slot mai scritto ha residui -> quasi mai 11)
+                                //  - size in [1 .. length/4] (range plausibile)
+                                // Se INVALIDO: nessuno scatter, torna a IDLE e alza
+                                // slot_empty. Cosi' anche i .ss di build precedenti
+                                // (magic 2'b00) vengono IGNORATI invece che applicati.
+                                if ( (ddr.rdata[63:62] == 2'b11) &&
+                                     (ddr.rdata[61:32] != 30'd0) &&
+                                     (ddr.rdata[61:32] <= length[31:2]) ) begin
+                                    end_addr <= current_addr + { ddr.rdata[61:32], 2'b00 };
+                                    state <= READ_MEM_REQ;
+                                end else begin
+                                    slot_empty  <= 1'b1;
+                                    ddr.acquire <= 1'b0;
+                                    state       <= IDLE;
+                                end
                             end else begin
                                 state <= QUERY_GATHER_FIRST;
                             end
@@ -167,7 +189,10 @@ module memory_stream #(parameter COUNT = 16)
                         ddr.write <= 1;
                         ddr.addr <= start_addr;
                         len = current_addr - (start_addr + 32'd8);
-                        ddr.wdata[63:32] <= { 2'b00, len[31:2] };
+                        // magic 2'b11 nei bit alti (prima 2'b00): marca il sotto-slot
+                        // come SCRITTO, cosi' il load distingue uno slot vero da uno
+                        // mai usato.
+                        ddr.wdata[63:32] <= { 2'b11, len[31:2] };
                         ddr.wdata[31:0] <= header_data[31:0] + 32'd1;
                         state <= WRITE_HEADER_WAIT;
                     end

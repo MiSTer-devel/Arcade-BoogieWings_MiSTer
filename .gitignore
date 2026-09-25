@@ -1,58 +1,35 @@
-# Public release: si committa il SORGENTE (GPL, open) + la release (releases/ con RBF+MRA).
-# Gli artefatti di build Quartus (db, output_files, log) NON vanno nel repo.
-# NB: il .rbf di release sta in releases/ e VA committato -> *.rbf NON e' ignorato.
-
-# Local development (logs, sim, Quartus temp, reverse engineering)
-_dev/
-
-# Quartus output (se Quartus rigenera in root)
+# Quartus build artifacts
 output_files/
 db/
 incremental_db/
+simulation/
+timing/
+greybox_tmp/
+hc_output/
 *.qws
 *.rpt
-*.smsg
 *.summary
-*.jdi
-*.pin
-*.sof
-*.sld
+*.smsg
 *.done
-*.qdf
-*.qpf.bak
+*.pin
+*.jdi
+*.sld
+*.bak
+*.orig
 c5_pin_model_dump.txt
 
-# Build logs
-*.log
-build_*.log
-fb_output.log
+# OS / editor
+.DS_Store
+Thumbs.db
+*~
 
-# Editor / AI tools
-.claude/
-.vscode/
-.idea/
-transcript
-
-# Tcl scripts di analisi temporanei
-_sta_*.tcl
-_sta_*.txt
-sta_*.tcl
-sta_*.txt
-_top_paths.tcl
-report_paths.tcl
-
-# Sim temp
-sim/work/
-sim/transcript
-sim/vsim.wlf
-sim/modelsim.ini
-sim/*.log
-sim/*.hex
-sim/c[0-9]*
-
-# ROM binaries / bundle (mai committare)
-*.zip
-rom/
+# tool output
+out/
+sim_out/
+__pycache__/
+hps_isw_handoff/
+.qsys_edit/
+*.qar
 
 # JTAG config locale
 jtag.cdf

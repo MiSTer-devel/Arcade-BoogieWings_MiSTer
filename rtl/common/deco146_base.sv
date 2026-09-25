@@ -134,12 +134,30 @@ reg        s1_cb_bank;
 
 wire latch_hit_w = cpu_cs && cpu_rd && (addr_for_lookup == latch_addr) && latch_flag;
 
+// Indice della rambank REGISTRATO (path critico, build 23/09: -0.106).
+// Prima la riga di s1_rb0 faceva tutto in un ciclo solo: indirizzo -> tabella
+// tbl_offset da 1024 voci -> indice 7 bit -> mux 128:1 su 16 bit (rambank0/1
+// hanno 2 letture e 2 scritture con la porta savestate, quindi NON si inferiscono
+// come memoria e diventano registri + albero di mux). 9,93 ns su 10,416: era
+// IL path peggiore del core, con altri dieci identici subito sotto.
+// Spezzando in due cicli restano ~3,8 ns (tabella) e ~5,9 ns (mux del banco).
+// NON aggiunge latenza e non tocca le attese del bus: l'indice si registra a
+// ruota libera sull'indirizzo, che fx68k tiene stabile da S1 mentre cpu_cs/cpu_rd
+// arrivano con AS in S2, cioe' un clock CPU dopo (= 7 clock del core). Quando la
+// lettura parte, rb_idx_r e' gia' quello giusto e s1_rb0 esce nello stesso ciclo
+// in cui usciva prima.
+// Le attese NON si possono allungare: cpu_rd e' un livello per tutto il ciclo di
+// bus e il toggle di current_rambank non ha edge-detect, quindi un ciclo in piu'
+// ne cambierebbe la parita' e ribalterebbe il banco di protezione.
+reg [6:0] rb_idx_r;
+always @(posedge clk) rb_idx_r <= tbl_offset[addr_for_lookup[9:0]][7:1];
+
 always @(posedge clk) begin
     s1_offset    <= tbl_offset[addr_for_lookup[9:0]];
     s1_mapping   <= tbl_mapping[addr_for_lookup[9:0]];
     s1_flags     <= tbl_flags[addr_for_lookup[9:0]];
-    s1_rb0       <= rambank0[tbl_offset[addr_for_lookup[9:0]][7:1]];
-    s1_rb1       <= rambank1[tbl_offset[addr_for_lookup[9:0]][7:1]];
+    s1_rb0       <= rambank0[rb_idx_r];
+    s1_rb1       <= rambank1[rb_idx_r];
     s1_pa        <= port_a;
     s1_pb        <= port_b;
     s1_pc        <= port_c;

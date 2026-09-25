@@ -31,7 +31,11 @@ module deco56_ioctl_decrypt
 	output wire [15:0] ioctl_dout_out,   // decrittato nei range tile
 	output wire        ioctl_wr_out,
 	output wire [15:0] ioctl_index_out,
-	output wire        ioctl_download_out
+	output wire        ioctl_download_out,
+
+	// TIMING 2026-09-18: esposto per il mux a PRIORITA' del download (Template.sv),
+	// che sostituisce la cascata in serie de102 -> deco56.
+	output wire        remap_out
 );
 
 	// ── Basi range tile (MRA byte address) ──────────────────────────────────
@@ -68,12 +72,17 @@ module deco56_ioctl_decrypt
 	wire [14:0] blk_hi  = wrel[25:11];
 
 	// ── Tabelle (ROM combinatorie async, solo download) ─────────────────────
+	// TIMING 2026-09-18 (come Night Slashers): swap era letta come swap_table[i_lo]
+	// con i_lo a sua volta uscita di inv_addr_table -> DUE ROM async da 2048 voci IN
+	// SERIE nel cammino del download. swap[inv[p]] e' funzione del solo p: precomposta
+	// in swap_of_p (verificata 2048/2048 sulle tabelle di questo core), le due letture
+	// ora sono PARALLELE. Nessuna latenza aggiunta: l'uscita resta combinatoria.
 	(* ramstyle = "logic" *) reg [10:0] inv_addr_table [0:2047];
 	(* ramstyle = "logic" *) reg [3:0]  xor_table      [0:2047];
-	(* ramstyle = "logic" *) reg [2:0]  swap_table     [0:2047];
+	(* ramstyle = "logic" *) reg [2:0]  swap_of_p_table[0:2047];
 	initial $readmemh("deco56_inv_address_table.hex", inv_addr_table);
 	initial $readmemh("deco56_xor_table.hex",         xor_table);
-	initial $readmemh("deco56_swap_table.hex",        swap_table);
+	initial $readmemh("deco56_swap_of_p.hex",         swap_of_p_table);
 
 	// la word FISICA p va al LOGICO i_lo = inv_addr[p_lo]. decrypt: xi su p (fisico),
 	// pat su i_lo (logico) — come lo script de56_decrypt.
@@ -114,7 +123,7 @@ module deco56_ioctl_decrypt
 	wire [15:0] din_be = {ioctl_dout_in[7:0], ioctl_dout_in[15:8]};
 
 	// dato decrittato della word fisica corrente: xi su p (fisico), pat su i_lo (logico)
-	wire [15:0] dec_phys  = bitswap_apply(swap_table[i_lo], din_be ^ xor_mask(xor_table[p_lo]));
+	wire [15:0] dec_phys  = bitswap_apply(swap_of_p_table[p_lo], din_be ^ xor_mask(xor_table[p_lo]));
 	// remap_only (p4/mbd-02): col MRA enc_T1T2 (mbd-02 map="01") il dato arriva nel
 	// byte LOW, ma il p4 read FSM (sdram_bridge:594) legge il byte HIGH -> plane4=0
 	// -> asfalto linea gialla (stesso problema di all'epoca). Byte-swap QUI mette
@@ -134,5 +143,6 @@ module deco56_ioctl_decrypt
 	assign ioctl_wr_out       = ioctl_wr_in;
 	assign ioctl_index_out    = ioctl_index_in;
 	assign ioctl_download_out = ioctl_download_in;
+	assign remap_out          = is_remapped;
 
 endmodule

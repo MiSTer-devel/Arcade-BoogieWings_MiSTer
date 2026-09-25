@@ -26,19 +26,36 @@ colourful look.
 
 ## Status
 
-**Current version: 1.1** (July 2026).
+**Current version: 1.8** (September 2026).
 
 The core runs the full game with audio, inputs and savestates, tested on
 real MiSTer hardware.
 
-**New in 1.1**
-- OKI audio hardened against DDR arbitration pressure — no more starvation or
-  glitches when the design is rebuilt / the fitter reshuffles placement
-- Data East intro logo: the row+column scroll dissolve now renders as the fine
-  granular strips seen in MAME (was showing wide vertical bands), and the layer
-  no longer jumps a line when the effect ends
-- Analog VGA **H-Size** (horizontal CRT stretch) OSD option, core-side
-- Pause overlay reworked: centered logo + scrolling supporters, shared font ROM
+**New in 1.8**
+- **Sprites covered by smoke no longer disappear.** The second sprite chip kept
+  a single pixel per position in its line buffer, so a translucent pixel
+  overwrote the opaque sprite underneath and then blended with the *background*
+  instead of with the object — power-ups and set pieces vanished under smoke and
+  explosions. The chip now carries an opaque and a translucent layer, so both
+  pixels reach the mixer. Measured on real scenes captured from hardware: 21224
+  object pixels were being replaced, now none, with the behaviour outside the
+  overlap bit-identical.
+- **Flip screen now flips the sprites too.** The coordinates were being mirrored
+  twice, once in the top level and once inside the sprite renderer, so the
+  sprites stayed upright while everything else turned over.
+- **32 savestate slots** (4 regions × 8 sub-slots).
+- **Audio**: 4× OKI interpolation with a flat-band FIR, mix EQ, inter-chip
+  balance taken from MAME, and a 10-bit mixer.
+- **Per-channel gains in the OSD**, with clearer English labels: FM (YM2151),
+  OKI0 (Voice/SFX), OKI1 (Drums) and a Presence (Highs) control.
+- **Two DIP options that showed up blank** in the OSD menu (Continue Coin and
+  Stage Reset) now fit and display correctly.
+- **Timing**: the protection table → rambank chain was split, taking the core
+  from −0.106 to a positive slack without hiding anything in the SDC.
+- **Documentation**: the board's priority PROM (`kj-00.15n`, the one MAME loads
+  and marks *"not used"*) is decoded in [docs/](docs/) — input mapping proved
+  with zero exceptions, and the places where MAME's reimplementation departs
+  from the table.
 
 **Milestones reached**
 - Full playthrough with accurate video, audio and controls
@@ -53,7 +70,7 @@ real MiSTer hardware.
 - Native 57.8 Hz refresh with an optional 60 Hz mode
 - Hardened OKI audio path against DDR arbitration pressure (no starvation /
   glitches when the fitter reshuffles the design)
-- Analog VGA H-Size (horizontal stretch) for CRTs, implemented core-side
+- Sprite layering fixed: translucent sprites no longer erase what they cover
 
 **Roadmap**
 - Per-channel audio mixer (independent gain for every YM2151 / OKI voice)
@@ -73,26 +90,13 @@ real MiSTer hardware.
 - Sprite ROM and OKI ADPCM ROM backed by DDR3
 - VBlank-synchronized pause (frame-aligned, no race conditions)
 - **Analog VGA H-Shift / V-Shift** OSD options for fine alignment on CRTs
-- **Analog VGA H-Size** OSD option (horizontal pixel stretch for CRTs) — see note below
+  (analog output only — HDMI is untouched)
+- **Per-channel audio gains** in the OSD: FM (YM2151), OKI0 (Voice/SFX),
+  OKI1 (Drums), plus a Presence (Highs) control
 - MiSTer OSD with video and DIP options
-- Pause overlay with logo + supporters scroll
+- Pause dims the picture so you can tell the game is stopped, with a
+  **Clean Pause** option that leaves the image untouched
 - Savestate (save/restore) infrastructure ported from the Taito F2 core
-
-### A note on the H-Size (CRT stretch) implementation
-
-A cleaner approach exists as a module inside `sys_top`, where only the analog
-DAC is stretched and the HDMI output stays untouched. Per the MiSTer-devel
-guidelines the framework (`sys/`) must not be modified, so this core does not
-use that approach for the official release.
-
-Instead, H-Size here is implemented **core-side** (`rtl/common/analog_hsize.sv`,
-zero `sys_top` changes), which keeps the core compliant with the MiSTer-devel
-rules. The trade-off is that the stretch is applied to the whole video path:
-**while H-Size is active you cannot have a clean HDMI output at the same time
-as the horizontal resize** — HDMI follows the stretch too. The stretch itself
-is integer and line-buffered, so it is **free of shimmering or scaling
-artifacts** on the analog output. Leave H-Size Off (default) for an untouched
-HDMI image.
 
 **ROM sets supported**
 - Boogie Wings (`boogwing`, Euro v1.5, 92.12.07) — parent
@@ -176,10 +180,10 @@ Arcade-BoogieWings_MiSTer/
 │   ├── jt51/        YM2151 FM synth
 │   ├── jt6295/      OKI M6295 ADPCM
 │   ├── jtframe/     JTFRAME framework modules
+│   ├── sound/       OKI 4x interpolation (JTFRAME audio) + mix EQ
 │   ├── pll/         Clock PLL
 │   └── sdram.sv     SDRAM controller (Sorgelig)
 ├── sys/             MiSTer framework (Sorgelig / MiSTer-devel)
-├── logo/            Pause overlay assets (font, logo, supporter list)
 ├── docs/            In-game screenshots
 ├── releases/        Parent MRA + regional clones + prebuilt RBF
 ├── BoogieWings.qpf  Quartus project
@@ -207,7 +211,7 @@ Arcade-BoogieWings_MiSTer/
 - **Sorgelig** and the **MiSTer-devel team** for the framework, SDRAM
   controller and Template.
 - **Andrea Bogazzi** ([@asturur](https://github.com/asturur)) for help with the
-  core-side Analog H-Size implementation.
+  Analog video alignment work.
 
 ## Support this project
 

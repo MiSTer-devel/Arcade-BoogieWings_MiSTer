@@ -84,6 +84,7 @@ module boogwings_audio #(
 	input  wire [3:0]  osd_sel_fm,
 	input  wire [3:0]  osd_sel_oki0,
 	input  wire [3:0]  osd_sel_oki1,
+	input  wire [1:0]  osd_presence,     // shelving alti sul mix: 0 Off, 1 +3, 2 +6, 3 +9 dB
 
 	// Audio output (16-bit signed)
 	output wire signed [15:0] audio_l,
@@ -103,10 +104,14 @@ module boogwings_audio #(
 	ssbus_if.slave     ss_audio_bus
 );
 
-// Default gain chip = build bh5jtcf1r ridotti di -1 dB (×0.891):
-localparam [7:0] DEF_GAIN_FM   = 8'h04;   // 0.250 (= 0x04, già minimo)
-localparam [7:0] DEF_GAIN_OKI0 = 8'h55;   // 5.3125 (-1dB da 6.0)
-localparam [7:0] DEF_GAIN_OKI1 = 8'h1C;   // 1.75 (-1dB da 2.0)
+// Default = bilanciamento del mix di MAME, misurato sull'attract: le scritture ai chip
+// registrate in MAME suonate sui chip del core (banco AudioTrack_Compare), e i tre
+// guadagni adattati perche' il mix coincida con l'uscita di MAME banda per banda.
+// Livello complessivo lasciato uguale a prima: cambia solo il rapporto fra i chip
+// (FM -3.8 dB, OKI0 +1.1, OKI1 -1.6), cioe' effetti piu' avanti rispetto alla musica.
+localparam [7:0] DEF_GAIN_FM   = 8'h03;   // 0.1875 (era 0x04 = 0.250)
+localparam [7:0] DEF_GAIN_OKI0 = 8'h60;   // 6.0    (era 0x55 = 5.3125)
+localparam [7:0] DEF_GAIN_OKI1 = 8'h17;   // 1.4375 (era 0x1C = 1.75)
 localparam [7:0] MAME_GAIN_FM   = 8'h05;
 localparam [7:0] MAME_GAIN_OKI0 = 8'h09;
 localparam [7:0] MAME_GAIN_OKI1 = 8'h02;
@@ -389,7 +394,7 @@ wire [17:0] oki0_rom_addr;
 wire        oki0_rom_ok_w;
 // cen=ce_oki0 raw (no gating con rom_ok): jt6295_ctrl gestisce internamente
 // il wait su rom_ok. Gatare il pulse di 1 ck con rom_ok perde sample (= silenzio).
-jt6295 #(.INTERPOL(0)) u_oki0 (
+jt6295 #(.INTERPOL(1)) u_oki0 (
 	.rst        (reset),
 	.clk        (clk),
 	.cen        (ce_oki0),
@@ -416,7 +421,7 @@ wire signed [13:0] oki1_sound;
 wire [17:0] oki1_rom_addr;
 wire        oki1_rom_ok_w;
 
-jt6295 #(.INTERPOL(0)) u_oki1 (
+jt6295 #(.INTERPOL(1)) u_oki1 (
 	.rst        (reset),
 	.clk        (clk),
 	.cen        (ce_oki1),
@@ -828,7 +833,77 @@ function signed [15:0] sat16(input signed [19:0] v);
 	else                                sat16 = v[15:0];
 endfunction
 
-assign audio_l = sat16(mix_l);
-assign audio_r = sat16(mix_r);
+// Presenza (OSD O[24:23]): shelving sugli alti del mix, uscita = dry + g*(dry - lp).
+// lp = passa-basso a 1 polo a 192 kHz (96 MHz / 500) con alfa 1/16 -> taglio ~2 kHz.
+// g = 0, 7/16, 1, 29/16 -> 0 / +3 / +6 / +9 dB sopra ~2 kHz, bassi invariati.
+// Con Off (g = 0) l'uscita e' identica al mix di prima (1 ck di latenza in piu').
+// Pipeline a 3 stadi (a 96 MHz in un ciclo era -1.76 ns): 1) dry registrato e
+// sottrazione, 2) prodotto, 3) somma + saturazione. 4 ck di latenza: irrilevante.
+reg signed [15:0] dry_l, dry_r;
+always @(posedge clk) begin
+	dry_l <= sat16(mix_l);
+	dry_r <= sat16(mix_r);
+end
+reg  [8:0] pr_div = 9'd0;
+wire       pr_ce  = (pr_div == 9'd499);
+always @(posedge clk) if (!pause) pr_div <= pr_ce ? 9'd0 : pr_div + 9'd1;
+
+// Correzione verso MAME (low-shelf 498 Hz +1.8 dB, peaking 5773 Hz -3.0 dB) a 192 kHz,
+// ricavata da registrazioni allineate MAME/core dell'attract. Vedi mix_eq.sv.
+// ce gated anche qui: in pausa pr_div si ferma e pr_ce potrebbe restare alto.
+wire signed [15:0] eq_l, eq_r;
+mix_eq u_mix_eq (
+	.clk   (clk),
+	.reset (reset),
+	.ce    (pr_ce & ~pause),
+	.in_l  (dry_l),
+	.in_r  (dry_r),
+	.out_l (eq_l),
+	.out_r (eq_r)
+);
+
+reg signed [19:0] lp_l = 20'sd0, lp_r = 20'sd0;   // Q16.4
+always @(posedge clk) begin
+	if (reset) begin
+		lp_l <= 20'sd0;
+		lp_r <= 20'sd0;
+	end else if (pr_ce && !pause) begin
+		lp_l <= lp_l + (($signed({eq_l, 4'd0}) - lp_l) >>> 4);
+		lp_r <= lp_r + (($signed({eq_r, 4'd0}) - lp_r) >>> 4);
+	end
+end
+reg [4:0] pr_g;
+always @(*) begin
+	case (osd_presence)
+		2'd1:    pr_g = 5'd7;    // +3 dB
+		2'd2:    pr_g = 5'd16;   // +6 dB
+		2'd3:    pr_g = 5'd29;   // +9 dB
+		default: pr_g = 5'd0;    // Off
+	endcase
+end
+reg  signed [16:0] hp_l, hp_r;          // stadio 1: alti = eq - passa-basso
+reg  signed [15:0] dry1_l, dry1_r;
+always @(posedge clk) begin
+	hp_l   <= eq_l - (lp_l >>> 4);
+	hp_r   <= eq_r - (lp_r >>> 4);
+	dry1_l <= eq_l;
+	dry1_r <= eq_r;
+end
+reg  signed [22:0] boost_l, boost_r;    // stadio 2: prodotto per il guadagno
+reg  signed [15:0] dry2_l, dry2_r;
+always @(posedge clk) begin
+	boost_l <= hp_l * $signed({1'b0, pr_g});
+	boost_r <= hp_r * $signed({1'b0, pr_g});
+	dry2_l  <= dry1_l;
+	dry2_r  <= dry1_r;
+end
+reg  signed [15:0] out_l, out_r;        // stadio 3: somma + saturazione
+always @(posedge clk) begin
+	out_l <= sat16(dry2_l + (boost_l >>> 4));
+	out_r <= sat16(dry2_r + (boost_r >>> 4));
+end
+
+assign audio_l = out_l;
+assign audio_r = out_r;
 
 endmodule
