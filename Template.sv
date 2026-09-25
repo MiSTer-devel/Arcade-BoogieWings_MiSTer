@@ -8,7 +8,7 @@ module emu
 (
 	input         CLK_50M,
 	input         RESET,
-	inout  [48:0] HPS_BUS,
+	inout  [45:0] HPS_BUS,   // 46 bit dal sys di agosto 2026 (era 49: fb_en/sl ora li riporta sys_top)
 	output        CLK_VIDEO,
 	output        CE_PIXEL,
 	output [12:0] VIDEO_ARX,
@@ -192,16 +192,6 @@ assign BUTTONS = 0;
 
 wire [1:0] ar = status[122:121];
 
-// OSD layer offsets: 6-bit signed 2's complement, default 0 on reset
-wire signed [9:0] osd_l0_xoff  = {{4{status[43]}}, status[43:38]};
-wire signed [9:0] osd_l0_yoff  = {{4{status[49]}}, status[49:44]};
-wire signed [9:0] osd_l1_xoff  = {{4{status[55]}}, status[55:50]};
-wire signed [9:0] osd_l1_yoff  = {{4{status[61]}}, status[61:56]};
-wire signed [9:0] osd_spr_xoff = {{4{status[67]}}, status[67:62]};
-wire signed [9:0] osd_spr_yoff = {{4{status[73]}}, status[73:68]};
-wire signed [9:0] osd_fg_xoff  = {{4{status[79]}}, status[79:74]};
-wire signed [9:0] osd_fg_yoff  = {{4{status[85]}}, status[85:80]};
-
 // ==== Layer enable OSD (esistenti) ====
 // status[30] BG0 (chip0 pf1 = text), [31] BG1 (chip0 pf2), [32] sprite,
 // [33] FG0 (chip1 pf1), [34] FG1 (chip1 pf2)
@@ -234,10 +224,12 @@ wire osd_fg1_swap_hl = 1'b1;
 wire osd_fg1_brev8   = 1'b1;
 wire osd_fg1_nibsw   = 1'b0;
 wire osd_fg1_bs_ab   = 1'b1;
-wire osd_spr_swap_hl = status[100];
-wire osd_spr_brev8   = status[101];
-wire osd_spr_nibsw   = status[102];
-wire osd_spr_bs_ab   = status[103];
+// Sprite decode: FISSATI al valore che avevano con i bit status a 0 (nessuna
+// voce OSD li scriveva: una config vecchia poteva lasciarli accesi).
+wire osd_spr_swap_hl = 1'b0;
+wire osd_spr_brev8   = 1'b0;
+wire osd_spr_nibsw   = 1'b0;
+wire osd_spr_bs_ab   = 1'b0;
 // === EXTRA sprite decode permutations — FISSATE a 0 (collidevano con FG Y offset status[80:84]) ===
 wire osd_spr_msb_first    = 1'b0;
 wire osd_spr_half_inv     = 1'b0;
@@ -254,46 +246,24 @@ wire [1:0] osd_spr_p2_src = 2'd2;   // B2
 wire [1:0] osd_spr_p3_src = 2'd3;   // B3
 // Filtro chip sprite (debug): FISSATO 00 (collideva con osd_bg1_pal_base status[113:112]).
 wire [1:0] osd_spr_chip_filter = 2'b00;
-// w-mode: scambia posizione 1°/2° blocco (sx_anchor vs sx_anchor+offset)
-wire osd_spr_w_swap_pos = status[118];
-// w-mode: applica offset al PRIMO blocco invece che al secondo (per debug X assoluta)
-wire osd_spr_w_offset_first = status[119];
-// w-mode: scambia code primo/secondo blocco w
-wire osd_spr_w_code_swap = status[120];
-// w-mode: offset X secondo blocco signed (4-bit, step 16 = -128..+112 px). Default 0 = MAME -16.
-wire signed [3:0] osd_spr_w_offset = status[127:124];
-// BG1 p4 (plane 4) permutazioni runtime — path separato da osd_bg1_*.
-// Lavorano sul byte mbd-02 prima del bit indexing in sc2_pen_p4.
-// Default convalidati HW (2026-05-25): byte_pos=[7:0], brev8=ON, bit_shift=OFF.
-// OSD invert (1'b1 ^ status[..]) per brev8 → default ON, l'OSD può ancora togglare per A/B test.
-wire [1:0] osd_bg1_p4_byte_pos = status[97:96];  // 00=[7:0] 01=[15:8] 10=[23:16] 11=[31:24]
-wire osd_bg1_p4_brev8     = 1'b1 ^ status[98];   // DEFAULT ON: bit-reverse byte p4
-wire osd_bg1_p4_bit_shift = status[99];          // shift pix_y di 1 bit (test offset)
-
-
-// ==== GFX Debug permutazioni (osd_gfx_*) RIMOSSE 2026-05-21 ====
-/* Vedi git history per ripristinare se servisse di nuovo debug.
-// possono di nuovo essere utili per indagare BG0/text che resta rotto.
-wire [4:0] osd_tile_decode_mode = status[100:96];
-wire       osd_pixel_bit_msb    = status[101];
-wire       osd_plane_rev32      = status[102];
-wire       osd_nibble_swap      = status[103];
-wire       osd_byte_swap_ab     = status[104];
-wire       osd_region_lohi_swap = status[105];
-wire       osd_xhalf_inv        = status[106];
-wire       osd_tile_hi_rev      = status[107];
-wire [1:0] osd_vram_swizzle     = status[109:108];
-wire [1:0] osd_bg0_pal_base     = status[111:110];
-wire [1:0] osd_bg1_pal_base     = status[113:112];
-wire [1:0] osd_bg2_pal_base     = status[115:114];
-wire [1:0] osd_bg3_pal_base     = status[117:116];
-*/
+// w-mode e BG1 p4: FISSATI al valore che avevano con i bit status a 0. Erano
+// letti da status[96:99], [118:120], [124:127] senza nessuna voce OSD: i bit
+// 124-126 li scriveva il vecchio "CRT Stretch", e con una config salvata allora
+// osd_spr_w_offset restava acceso (secondo blocco degli sprite larghi spostato).
+wire osd_spr_w_swap_pos     = 1'b0;   // w-mode: posizione 1°/2° blocco come MAME
+wire osd_spr_w_offset_first = 1'b0;   // w-mode: offset sul secondo blocco
+wire osd_spr_w_code_swap    = 1'b0;   // w-mode: code nell'ordine MAME
+wire signed [3:0] osd_spr_w_offset = 4'sd0;   // 0 = MAME -16
+// BG1 p4 (plane 4), default convalidati HW (2026-05-25): byte_pos=[7:0], brev8=ON, bit_shift=OFF.
+wire [1:0] osd_bg1_p4_byte_pos  = 2'd0;
+wire       osd_bg1_p4_brev8     = 1'b1;
+wire       osd_bg1_p4_bit_shift = 1'b0;
 
 `include "build_id.v"
 localparam CONF_STR = {
 	"BoogieWings;SS3E000000:200000;",
 	"-;",
-	"O[93:92],Savestate Slot,1,2,3,4;",
+	"O[65:61],Savestate Slot,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32;",
 	"R[94],Save state (Alt-F1);",
 	"R[95],Restore state (F1);",
 	"-;",
@@ -302,9 +272,7 @@ localparam CONF_STR = {
 	"P1O[21:19],Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer,HV-Integer;",
 	"P1O[22],Refresh Rate,Original 57.8Hz,60Hz;",
 	"P1O[91:86],Analog VGA H-Shift,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63;",
-	"P1O[25:23],Analog VGA V-Shift,0,1,2,3,4,5,6,7;",
-	"P1O[126],CRT Stretch,Off,On;",
-	"H1P1O[125:123],CRT Stretch Amount,0,1,2,3,4,5;",
+	"P1O[68:66],Analog VGA V-Shift,0,1,2,3,4,5,6,7;",
 	"-;",
 	"O[35],Clean Pause,Off,On;",
 	"-;",
@@ -314,20 +282,11 @@ localparam CONF_STR = {
 	"O[33],Layer FG0,On,Off;",
 	"O[34],Layer FG1,On,Off;",
 	"-;",
-	/* Layer Offsets: menu debug tuning offset layer — nascosto dall'OSD (bit status restano validi).
-	"P2,Layer Offsets;",
-	"P2O[43:38],BG0 X offset,0,+1,+2,+3,+4,+5,+6,+7,+8,+9,+10,+11,+12,+13,+14,+15,+16,+17,+18,+19,+20,+21,+22,+23,+24,+25,+26,+27,+28,+29,+30,+31,-32,-31,-30,-29,-28,-27,-26,-25,-24,-23,-22,-21,-20,-19,-18,-17,-16,-15,-14,-13,-12,-11,-10,-9,-8,-7,-6,-5,-4,-3,-2,-1;",
-	"P2O[49:44],BG0 Y offset,0,+1,+2,+3,+4,+5,+6,+7,+8,+9,+10,+11,+12,+13,+14,+15,+16,+17,+18,+19,+20,+21,+22,+23,+24,+25,+26,+27,+28,+29,+30,+31,-32,-31,-30,-29,-28,-27,-26,-25,-24,-23,-22,-21,-20,-19,-18,-17,-16,-15,-14,-13,-12,-11,-10,-9,-8,-7,-6,-5,-4,-3,-2,-1;",
-	"P2O[55:50],BG1 X offset,0,+1,+2,+3,+4,+5,+6,+7,+8,+9,+10,+11,+12,+13,+14,+15,+16,+17,+18,+19,+20,+21,+22,+23,+24,+25,+26,+27,+28,+29,+30,+31,-32,-31,-30,-29,-28,-27,-26,-25,-24,-23,-22,-21,-20,-19,-18,-17,-16,-15,-14,-13,-12,-11,-10,-9,-8,-7,-6,-5,-4,-3,-2,-1;",
-	"P2O[61:56],BG1 Y offset,0,+1,+2,+3,+4,+5,+6,+7,+8,+9,+10,+11,+12,+13,+14,+15,+16,+17,+18,+19,+20,+21,+22,+23,+24,+25,+26,+27,+28,+29,+30,+31,-32,-31,-30,-29,-28,-27,-26,-25,-24,-23,-22,-21,-20,-19,-18,-17,-16,-15,-14,-13,-12,-11,-10,-9,-8,-7,-6,-5,-4,-3,-2,-1;",
-	"P2O[79:74],FG X offset,0,+1,+2,+3,+4,+5,+6,+7,+8,+9,+10,+11,+12,+13,+14,+15,+16,+17,+18,+19,+20,+21,+22,+23,+24,+25,+26,+27,+28,+29,+30,+31,-32,-31,-30,-29,-28,-27,-26,-25,-24,-23,-22,-21,-20,-19,-18,-17,-16,-15,-14,-13,-12,-11,-10,-9,-8,-7,-6,-5,-4,-3,-2,-1;",
-	"P2O[85:80],FG Y offset,0,+1,+2,+3,+4,+5,+6,+7,+8,+9,+10,+11,+12,+13,+14,+15,+16,+17,+18,+19,+20,+21,+22,+23,+24,+25,+26,+27,+28,+29,+30,+31,-32,-31,-30,-29,-28,-27,-26,-25,-24,-23,-22,-21,-20,-19,-18,-17,-16,-15,-14,-13,-12,-11,-10,-9,-8,-7,-6,-5,-4,-3,-2,-1;",
-	"-;",
-	*/
 	"P3,Audio Mixer;",
-	"P3O[10:7],FM (YM2151) gain,Default,Mute,MAME,25%,50%,75%,100%,125%,150%,200%,250%,300%,400%,500%,700%,1000%;",
-	"P3O[14:11],OKI0 (voci/SFX) gain,Default,Mute,MAME,25%,50%,75%,100%,125%,150%,200%,250%,300%,400%,500%,700%,1000%;",
-	"P3O[18:15],OKI1 (batteria) gain,Default,Mute,MAME,25%,50%,75%,100%,125%,150%,200%,250%,300%,400%,500%,700%,1000%;",
+	"P3O[10:7],FM (YM2151) Gain,Default,Mute,MAME,25%,50%,75%,100%,125%,150%,200%,250%,300%,400%,500%,700%,1000%;",
+	"P3O[14:11],OKI0 (Voice/SFX) Gain,Default,Mute,MAME,25%,50%,75%,100%,125%,150%,200%,250%,300%,400%,500%,700%,1000%;",
+	"P3O[18:15],OKI1 (Drums) Gain,Default,Mute,MAME,25%,50%,75%,100%,125%,150%,200%,250%,300%,400%,500%,700%,1000%;",
+	"P3O[24:23],Presence (Highs),Off,+3 dB,+6 dB,+9 dB;",
 	"-;",
 	// Tile Perm menu rimosso dall'OSD (valori hardcoded HW-corretti). 2026-05-29.
 	"DIP;",
@@ -337,7 +296,7 @@ localparam CONF_STR = {
 	"-;",
 	"J1,Fire,Bomb,Start 1P,Start 2P,Coin;",
 	"jn,A,B,Start,Select,R;",
-	"V,v",`BUILD_DATE
+	"V,rmonic79"
 };
 
 wire forced_scandoubler;
@@ -374,7 +333,7 @@ hps_io #(.CONF_STR(CONF_STR), .WIDE(1)) hps_io
 	.forced_scandoubler(forced_scandoubler),
 	.buttons(buttons),
 	.status(status),
-	.status_menumask({14'd0, ~status[126], 1'b0}),   // H1: nascondi CRT Stretch Amount se Stretch=Off
+	.status_menumask(16'd0),
 	.ps2_key(ps2_key),
 	.joystick_0(joy0),
 	.joystick_1(joy1),
@@ -388,7 +347,7 @@ hps_io #(.CONF_STR(CONF_STR), .WIDE(1)) hps_io
 
 // === Savestate UI: trigger save/load da tasti (Alt+F1-F4 / F1-F4), gamepad, OSD ===
 wire        ss_save, ss_load;
-wire [1:0]  ss_slot;
+wire [4:0]  ss_slot;   // 32 slot: [4:3]=regione (file .ss1-.ss4), [2:0]=sotto-slot
 // Bit gamepad: uso SELECT (joy[13]) come "SS modifier" + direzioni; OSD via status R[124/125].
 wire [15:0] joy_all = joy0 | joy1;
 savestate_ui #(.INFO_TIMEOUT_BITS(25)) u_ss_ui (
@@ -403,7 +362,7 @@ savestate_ui #(.INFO_TIMEOUT_BITS(25)) u_ss_ui (
 	.joyStart    (joy_all[12]),
 	.joyRewind   (1'b0),
 	.rewindEnable(1'b0),
-	.status_slot (status[93:92]),
+	.status_slot (status[65:61]),
 	.autoincslot (1'b0),
 	.OSD_saveload(status[95:94]),  // R[94]=save, R[95]=restore
 	.ss_save     (ss_save),
@@ -414,12 +373,19 @@ savestate_ui #(.INFO_TIMEOUT_BITS(25)) u_ss_ui (
 	.selected_slot(ss_slot)
 );
 
-// Cascata: hps_io(raw) → de102 (main 68K) → deco56 (tile) → ioctl_* (al bridge).
-wire [26:0] ioctl_addr_m;
-wire [15:0] ioctl_dout_m;
-wire        ioctl_wr_m;
-wire [15:0] ioctl_index_m;
-wire        ioctl_download_m;
+// ── DOWNLOAD: de102 e deco56 in PARALLELO + mux a PRIORITA' + registro ───────
+// TIMING 2026-09-18 (stesso schema di Night Slashers, memoria "timing positivo
+// senza SDC"). Prima erano in SERIE (de102 -> deco56) e il decode del consumatore
+// stava nello stesso ciclo: -10.7 ns su ioctl_addr/index -> dsw_port.
+//
+// I due stadi lavorano su range DISGIUNTI e ognuno produce indirizzi DENTRO il
+// proprio range: de102 OP [0,0x100000) e DATA [0x1130000,0x1230000) (base + 2*i,
+// i < 2^19); deco56 [0x110000,0x830000) (remap dentro il blocco da 0x800 word).
+// In serie ognuno lasciava passare intatto cio' che produceva l'altro: la serie
+// aggiungeva solo ritardo. de102 non ha stato ne' flush -> nessun accoppiamento.
+wire [26:0] a_102, a_56;
+wire [15:0] d_102, d_56;
+wire        rmp_102, rmp_56;
 
 de102_ioctl_decrypt u_de102_dl (
 	.clk               (clk_sys),
@@ -428,26 +394,54 @@ de102_ioctl_decrypt u_de102_dl (
 	.ioctl_wr_in       (ioctl_wr_raw),
 	.ioctl_index_in    (ioctl_index_raw),
 	.ioctl_download_in (ioctl_download_raw),
-	.ioctl_addr_out    (ioctl_addr_m),
-	.ioctl_dout_out    (ioctl_dout_m),
-	.ioctl_wr_out      (ioctl_wr_m),
-	.ioctl_index_out   (ioctl_index_m),
-	.ioctl_download_out(ioctl_download_m)
+	.ioctl_addr_out    (a_102),
+	.ioctl_dout_out    (d_102),
+	.ioctl_wr_out      (),
+	.ioctl_index_out   (),
+	.ioctl_download_out(),
+	.remap_out         (rmp_102)
 );
 
 deco56_ioctl_decrypt u_deco56_dl (
 	.clk               (clk_sys),
-	.ioctl_addr_in     (ioctl_addr_m),
-	.ioctl_dout_in     (ioctl_dout_m),
-	.ioctl_wr_in       (ioctl_wr_m),
-	.ioctl_index_in    (ioctl_index_m),
-	.ioctl_download_in (ioctl_download_m),
-	.ioctl_addr_out    (ioctl_addr),
-	.ioctl_dout_out    (ioctl_dout),
-	.ioctl_wr_out      (ioctl_wr),
-	.ioctl_index_out   (ioctl_index),
-	.ioctl_download_out(ioctl_download)
+	.ioctl_addr_in     (ioctl_addr_raw),
+	.ioctl_dout_in     (ioctl_dout_raw),
+	.ioctl_wr_in       (ioctl_wr_raw),
+	.ioctl_index_in    (ioctl_index_raw),
+	.ioctl_download_in (ioctl_download_raw),
+	.ioctl_addr_out    (a_56),
+	.ioctl_dout_out    (d_56),
+	.ioctl_wr_out      (),
+	.ioctl_index_out   (),
+	.ioctl_download_out(),
+	.remap_out         (rmp_56)
 );
+
+wire [26:0] dl_addr_mux = rmp_102 ? a_102 : rmp_56 ? a_56 : ioctl_addr_raw;
+wire [15:0] dl_dout_mux = rmp_102 ? d_102 : rmp_56 ? d_56 : ioctl_dout_raw;
+
+// ── STADIO DI REGISTRO sul solo INDIRIZZO/DATO del download ──────────────────
+// hps_io (sys/hps_io.sv, FIO_FILE_TX_DAT) aggiorna ioctl_addr/ioctl_dout e alza
+// `wr` sullo stesso fronte; `ioctl_wr <= wr` arriva il fronte DOPO. Il consumatore
+// campiona due fronti dopo il lancio: la copia registrata vale lo stesso valore
+// nell'istante dello strobe. Consumatori verificati: bridge (dl_accept/prog_wr su
+// ioctl_wr), dsw_port, tile1 BRAM (ioctl_wr), audio ROM e DDR (fronte di ioctl_wr).
+// `ioctl_wr` NON e' registrato: prog_wr, ioctl_wait e l'accettazione del bridge
+// restano bit-identici (registrare lo STREAM sfasava il pacing -> word perse).
+// ioctl_index/ioctl_download restano GREZZI: registrarli introdurrebbe una
+// dipendenza dal protocollo (indice che cambia con uno strobe in volo).
+reg [26:0] ioctl_addr_r;
+reg [15:0] ioctl_dout_r;
+always @(posedge clk_sys) begin
+	ioctl_addr_r <= dl_addr_mux;
+	ioctl_dout_r <= dl_dout_mux;
+end
+
+assign ioctl_addr     = ioctl_addr_r;
+assign ioctl_dout     = ioctl_dout_r;
+assign ioctl_wr       = ioctl_wr_raw;
+assign ioctl_index    = ioctl_index_raw;
+assign ioctl_download = ioctl_download_raw;
 
 // --- BoogieWings INPUT mapping (MAME boogwing.cpp:561-633 INPUT_PORTS_START) ---
 // MiSTer joy bit layout (MiSTer convention):
@@ -999,6 +993,7 @@ endfunction
 wire [3:0] osd_sel_fm   = status[10:7];
 wire [3:0] osd_sel_oki0 = status[14:11];
 wire [3:0] osd_sel_oki1 = status[18:15];
+wire [1:0] osd_presence = status[24:23];
 
 wire [9:0]  render_x;
 wire [8:0]  render_y;
@@ -1095,6 +1090,7 @@ boogwings_top game
 	.osd_sel_fm  (osd_sel_fm),
 	.osd_sel_oki0(osd_sel_oki0),
 	.osd_sel_oki1(osd_sel_oki1),
+	.osd_presence(osd_presence),
 	.rgb_out(game_rgb),
 
 	// Layer enable OSD
@@ -1208,23 +1204,27 @@ assign video_r = game_rgb[23:16];
 assign video_g = game_rgb[15:8];
 assign video_b = game_rgb[7:0];
 
-// av_* = video composito (post pause_overlay), pre H-Size. VGA_R/G/B finali sotto.
-wire [7:0] av_r, av_g, av_b;
-
 assign CLK_VIDEO = clk_sys;
-// CE_PIXEL assegnato nel blocco H-Size (dopo pause_overlay): H-Size attivo -> rd_ce.
 
-// ── Analog VGA H/V-Shift (solo uscita analogica, NON tocca HDMI) ─────────────
+// Uscita video diretta: in questa versione non ci sono CRT Adjust ne' pause
+// overlay — vivono solo nelle build rm, che modificano sys/ e come tali non
+// sono accettate su MiSTer-devel.
+
+// In pausa l'immagine viene dimezzata di luminosita' (>>1), come faceva
+// l'overlay: e' il solo riscontro visivo che il gioco e' fermo. Combinatorio
+// puro, nessun registro sul percorso video, nessuno spostamento di HS/VS.
+// Clean Pause (status[35]): se ON, nemmeno il dim.
+wire [7:0] pv_r = (paused_safe & ~clean_pause) ? {1'b0, video_r[7:1]} : video_r;
+wire [7:0] pv_g = (paused_safe & ~clean_pause) ? {1'b0, video_g[7:1]} : video_g;
+wire [7:0] pv_b = (paused_safe & ~clean_pause) ? {1'b0, video_b[7:1]} : video_b;
+
+// -- Analog VGA H/V-Shift (solo uscita analogica, NON tocca HDMI) ------------
 // Ritarda VGA_HS / VGA_VS rispetto al video: sposta SOLO il VGA analogico
 // (l'HDMI scaler usa HSync/VSync propri, non ritardati). HSync/VSync interni
 // restano invariati -> core e HDMI inalterati.
 // H-Shift: ritardo in CE_PIX (1 step = 1 pixel), status[91:86] = 64 valori.
-// V-Shift: ritardo in RIGHE (1 step = 1 riga = H_TOTAL ce_pix), status[25:23] = 8 valori.
-//   (lo scostamento da correggere e' piccolo: bastano pochi step. Shift grande = errore.)
-// Bit isolati: nessuna collisione con aspect[122:121]/scale[21:19] (bug BloodBros 121/122).
-// Aumentando il valore l'immagine si sposta a destra (H) / in basso (V) sul CRT.
-
-// H-Shift: shift register su HSync, granularita' 1 ce_pix.
+// V-Shift: ritardo in RIGHE (1 step = 1 riga = H_TOTAL ce_pix), status[68:66].
+// Aumentando il valore l'immagine si sposta a destra (H) / in basso (V).
 reg [5:0]  osd_vga_hshift_d;
 always @(posedge clk_sys) if (ce_pix) osd_vga_hshift_d <= status[91:86];
 reg [62:0] hsync_shreg;
@@ -1232,136 +1232,20 @@ always @(posedge clk_sys) if (ce_pix) hsync_shreg <= {hsync_shreg[61:0], HSync};
 reg vga_hs_reg;
 always @(posedge clk_sys) if (ce_pix) vga_hs_reg <= (osd_vga_hshift_d == 6'd0) ? HSync : hsync_shreg[osd_vga_hshift_d - 6'd1];
 
-// V-Shift: ritarda VSync di N RIGHE. Lo VSync ritardato si genera campionando il
-// VSync interno con un offset di righe: shift register di VSync clockato 1 volta
-// per RIGA (su hcnt==441 & ce_pix), profondita' 7 righe.
 wire line_tick = ce_pix && (hcnt == 10'd441);
 reg [2:0] osd_vga_vshift_d;
-always @(posedge clk_sys) if (line_tick) osd_vga_vshift_d <= status[25:23];
+always @(posedge clk_sys) if (line_tick) osd_vga_vshift_d <= status[68:66];
 reg [6:0] vsync_line_shreg;
 always @(posedge clk_sys) if (line_tick) vsync_line_shreg <= {vsync_line_shreg[5:0], VSync};
 reg vga_vs_reg;
 always @(posedge clk_sys) if (line_tick) vga_vs_reg <= (osd_vga_vshift_d == 3'd0) ? VSync : vsync_line_shreg[osd_vga_vshift_d - 3'd1];
-// NB: VGA_HS/VGA_VS/VGA_R/G/B finali sono assegnati DOPO il pause_overlay (serve av_*),
-// nel blocco H-Size EMU-SIDE.
 
-// MAME warning overlay: "DON'T BREAK YOUR WOOFER!" per ~3s su edge status[36]
-reg vsync_d;
-always @(posedge clk_sys) vsync_d <= VSync;
-wire vblank_tick = VSync & ~vsync_d;  // 1 colpo per frame
-
-wire mame_warn_on;
-mame_warning_overlay u_mame_warn (
-	.clk             (clk_sys),
-	.reset           (video_reset),
-	.tick            (vblank_tick),
-	.mame_psg_active (status[36]),
-	.render_x        (render_x),
-	.render_y        (render_y),
-	.text_on         (mame_warn_on)
-);
-
-wire [7:0] mame_r = mame_warn_on ? 8'hFF : video_r;
-wire [7:0] mame_g = mame_warn_on ? 8'hFF : video_g;
-wire [7:0] mame_b = mame_warn_on ? 8'h00 : video_b;
-
-// VRAM debug overlay RIMOSSO 2026-05-21.
-wire [7:0] vdbg_r = mame_r;
-wire [7:0] vdbg_g = mame_g;
-wire [7:0] vdbg_b = mame_b;
-
-// Pause overlay: dim + logo + testo supporter durante pausa.
-// Clean Pause (status[35]): se ON, overlay bypass (passthrough raw). Il modulo
-// gata internamente overlay_on = pause & ~clean.
-pause_overlay u_pause_ovl (
-	.clk       (clk_sys),
-	.pause     (paused_safe),
-	.clean     (clean_pause),
-	.vblank    (VBlank),
-	.render_x  (render_x),
-	.render_y  (render_y),
-	.rgb_r_in  (vdbg_r),
-	.rgb_g_in  (vdbg_g),
-	.rgb_b_in  (vdbg_b),
-	.rgb_r_out (av_r),
-	.rgb_g_out (av_g),
-	.rgb_b_out (av_b)
-);
-
-// ── Analog VGA H-Size EMU-SIDE (dentro il core, ZERO sys_top; modello asturur) ─
-// Stretch orizzontale per CRT: ogni pixel dura (14+hsize) cicli clk_sys invece di
-// 14 (ce_pix BoogieWings = 96/14). Read piu' lento del write = immagine piu' larga.
-// HDMI: lo scaler normalizza -> invariato. Analog: DAC tiene la durata reale ->
-// stretch. H-Shift/V-Shift (vga_hs_reg/vga_vs_reg) sono UPSTREAM: entrano nel modulo.
-wire       crt_stretch  = status[126];
-wire [2:0] osd_amount   = status[125:123];
-reg  [2:0] hsize_d;
-always @(posedge clk_sys) if (ce_pix) hsize_d <= crt_stretch ? osd_amount : 3'd0;
-wire [2:0] hsize        = hsize_d;                     // 0=bypass, 1..5 stretch
-wire       hsize_active = (hsize != 3'd0);
-wire signed [3:0] hsize_s = -$signed({1'b0, hsize});  // modulo: <0 = piu' largo
-
-// Divisore read: 1 pixel ogni (14 + hsize) cicli clk_sys, reset sull'HS gia'
-// shiftato (vga_hs_reg) -> H-Shift + stretch composti. Base 14 = ce_pix BoogieWings.
-reg  vga_hs_reg_d;
-always @(posedge clk_sys) vga_hs_reg_d <= vga_hs_reg;
-wire shifted_hs_rise = vga_hs_reg & ~vga_hs_reg_d;
-reg  [4:0] rd_div;
-wire [4:0] rd_max = 5'd13 + {2'd0, hsize};            // (14 + hsize) - 1
-always @(posedge clk_sys)
-	if (shifted_hs_rise || rd_div == rd_max) rd_div <= 5'd0;
-	else                                     rd_div <= rd_div + 5'd1;
-wire rd_ce = (hsize == 3'd0) ? ce_pix : (rd_div == 5'd0);
-
-wire [7:0] str_r, str_g, str_b;
-wire       str_hs, str_vs, str_hb, str_vb;
-analog_hsize u_analog_hsize (
-	.clk      (clk_sys),
-	.pxl_cen  (ce_pix),          // write rate (native pixel)
-	.pxl2_cen (rd_ce),           // read rate (slower = stretch)
-	.hsize    (hsize_s),
-	.r_in     (av_r),
-	.g_in     (av_g),
-	.b_in     (av_b),
-	.hs_in    (vga_hs_reg),      // HS gia' shiftato (H-Shift upstream)
-	.vs_in    (vga_vs_reg),      // VS gia' shiftato (V-Shift upstream)
-	.hb_in    (HBlank | VBlank), // blanking combinato (bordi H)
-	.vb_in    (VBlank),          // VBlank vero (spegne pass_q nel VBlank)
-	.r_out    (str_r), .g_out (str_g), .b_out (str_b),
-	.hs_out   (str_hs), .vs_out (str_vs), .hb_out (str_hb), .vb_out (str_vb)
-);
-
-// Uscita VGA finale: H-Size attivo -> dal modulo (incorpora shift+stretch).
-// Bypass -> video composito + HS/VS shiftati. CE_PIXEL: rd_ce se attivo.
-assign VGA_HS   = hsize_active ? str_hs : vga_hs_reg;
-assign VGA_VS   = hsize_active ? str_vs : vga_vs_reg;
-assign VGA_R    = hsize_active ? str_r  : av_r;
-assign VGA_G    = hsize_active ? str_g  : av_g;
-assign VGA_B    = hsize_active ? str_b  : av_b;
-assign CE_PIXEL = hsize_active ? rd_ce  : ce_pix;
-
-// ── Finestra DE per l'OSD ancorata al riferimento NATIVO (fix Act Fancer) ────
-// L'OSD/scaler si centra sul rising di VGA_DE. Se usasse str_hb (shiftato/stretchato),
-// l'OSD seguirebbe l'immagine. Per tenerlo FERMO: finestra DE con la stessa LARGHEZZA
-// stretchata (durata di str_hb) ma RISING ancorato all'attivo NATIVO. L'immagine
-// analogica si sposta comunque (VGA_HS=str_hs), l'OSD digitale resta centrato.
-wire str_active = ~str_hb;                     // finestra attiva stretchata del modulo
-reg  str_active_d;
-always @(posedge clk_sys) if (rd_ce) str_active_d <= str_active;
-wire str_fall = str_active_d & ~str_active;    // fine attivo stretchato
-
-wire native_active = ~(HBlank | VBlank);       // attivo nativo (non shiftato)
-reg  native_active_d;
-always @(posedge clk_sys) if (ce_pix) native_active_d <= native_active;
-wire native_rise = native_active & ~native_active_d;  // inizio attivo nativo
-
-// de_osd: alto dal rising nativo, resta alto per la durata dell'attivo stretchato.
-reg de_osd;
-always @(posedge clk_sys) begin
-	if      (native_rise) de_osd <= 1'b1;
-	else if (str_fall)    de_osd <= 1'b0;
-	if (VBlank)           de_osd <= 1'b0;      // spento in VBlank verticale
-end
+assign VGA_HS   = vga_hs_reg;
+assign VGA_VS   = vga_vs_reg;
+assign VGA_R    = pv_r;
+assign VGA_G    = pv_g;
+assign VGA_B    = pv_b;
+assign CE_PIXEL = ce_pix;
 
 // Aspect ratio: Original BoogieWings = 4:3 (single monitor), Full Screen = 0:0
 wire [11:0] arx = (!ar) ? 12'd4 : (ar - 1'd1);
@@ -1378,7 +1262,7 @@ video_freak video_freak
 	.VGA_DE(VGA_DE),
 	.VIDEO_ARX(VIDEO_ARX),
 	.VIDEO_ARY(VIDEO_ARY),
-	.VGA_DE_IN(hsize_active ? de_osd : ~(HBlank | VBlank)),   // H-Size: DE ancorata al nativo -> OSD fermo
+	.VGA_DE_IN(~(HBlank | VBlank)),
 	.ARX(arx),
 	.ARY(ary),
 	.CROP_SIZE(12'd0),

@@ -36,7 +36,11 @@ module de102_ioctl_decrypt
 	output wire [15:0] ioctl_dout_out,
 	output wire        ioctl_wr_out,
 	output wire [15:0] ioctl_index_out,
-	output wire        ioctl_download_out
+	output wire        ioctl_download_out,
+
+	// TIMING 2026-09-18: esposto per il mux a PRIORITA' del download (Template.sv),
+	// che sostituisce la cascata in serie de102 -> deco56.
+	output wire        remap_out
 );
 
 	localparam [26:0] OP_BASE   = 27'h0000000;
@@ -128,5 +132,6 @@ module de102_ioctl_decrypt
 	assign ioctl_wr_out       = ioctl_wr_in;
 	assign ioctl_index_out    = ioctl_index_in;
 	assign ioctl_download_out = ioctl_download_in;
+	assign remap_out          = is_main;
 
 endmodule

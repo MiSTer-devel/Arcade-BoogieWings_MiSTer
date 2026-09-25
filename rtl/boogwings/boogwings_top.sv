@@ -49,7 +49,7 @@ module boogwings_top
 	// Savestate trigger (da savestate_ui nel sys)
 	input  wire        ss_save,
 	input  wire        ss_load,
-	input  wire [1:0]  ss_slot,
+	input  wire [4:0]  ss_slot,   // 32 slot: [4:3]=regione (file .ss1-.ss4), [2:0]=sotto-slot
 
 	// Inputs MAME-mapping BoogieWings (vedi docs/99_discovery_log.md):
 	//   inputs_port = INPUTS (16-bit, P1+P2 joy+button+start, active LOW)
@@ -138,6 +138,7 @@ module boogwings_top
 	input  wire [3:0]  osd_sel_fm,
 	input  wire [3:0]  osd_sel_oki0,
 	input  wire [3:0]  osd_sel_oki1,
+	input  wire [1:0]  osd_presence,   // shelving alti sul mix: 0 Off, 1 +3, 2 +6, 3 +9 dB
 	output wire [23:0] rgb_out,
 
 	// Audio
@@ -890,13 +891,16 @@ wire [4:0]  d16_0_pf2_pix;     // 5-bit per BG1 5bpp (BoogieWings)
 wire [4:0]  d16_0_pf1_col,  d16_0_pf2_col;
 wire        d16_0_pf1_opq,  d16_0_pf2_opq;
 wire        flip_screen;        // chip0 ctrl[0] bit 7 (MAME boogwing.cpp:419)
-// Render x/y flippati quando flip_screen=1 (MAME flip_screen_set).
+// Render x/y flippati quando flip_screen=1 (MAME flip_screen_set). Solo per i
+// TILEGEN: gli sprite ricevono le coordinate grezze e si ribaltano da soli.
 // Schermo BoogieWings: hcnt 0..441 attivo 0..319 → x flip = 319-x.
-// vcnt 0..273 attivo 8..247 (240 row visibili) → y flip = (8+247)-y = 255-y.
-// Template.sv: render_x=hcnt, render_y=vcnt[8:0]. render_y arriva 10-bit
-// (estesa con {1'b0, render_y[8:0]}). Mantengo formula MAME-coerente.
+// Template.sv: render_x=hcnt (= x di MAME), render_y=vcnt+1 (tutta l'immagine
+// alzata di 1 px). In MAME l'asse dello specchio verticale e' 255; nello spazio
+// alzato di 1 diventa 255+2*1 = 257, non 255. Misurato: col flip gli sprite,
+// che dentro usano le costanti di MAME (240-y, 304-x), cadono esattamente
+// sull'asse 257 (banco NsSprites_Flip_Bench, 0 differenze su 76160 confronti).
 wire [9:0] render_x_flip = flip_screen ? (10'd319 - render_x) : render_x;
-wire [9:0] render_y_flip = flip_screen ? (10'd255 - render_y) : render_y;
+wire [9:0] render_y_flip = flip_screen ? (10'd257 - render_y) : render_y;
 wire [3:0]  d16_1_pf1_pix;
 wire [4:0]  d16_1_pf2_pix;     // 5-bit interfaccia ma 4bpp (bit 4 sempre 0)
 wire [4:0]  d16_1_pf1_col,  d16_1_pf2_col;
@@ -1509,7 +1513,18 @@ wire [11:0] text_pal_idx = pal_bg0_base + {3'd0, d16_0_pf1_col, d16_0_pf1_pix};
 // Forward decl per ModelSim 10.5b (Quartus accetta inline forward use).
 // Definizione effettiva dei segnali sotto vicino a u_sprites.
 wire [11:0] sprite_pxl;
-wire [11:0] sprite2_pxl;
+// Chip1 esce dal renderer su DUE strati: opaco e trasparente (fumo/esplosioni).
+// Tenerli separati serve perche' il pixel trasparente non cancelli nel buffer
+// quello opaco che copre: cosi' la fusione ha sotto l'oggetto vero e non lo
+// sfondo. Vedi il commento su linebuf_spr1_a in bw_sprites.sv.
+wire [11:0] sprite2_opq_pxl;
+wire [11:0] sprite2_alp_pxl;
+wire        spr2_alp_present = (sprite2_alp_pxl[3:0] != 4'd0);
+// Il pixel di chip1 che il mixer considera: il trasparente se c'e', se no l'opaco.
+wire [11:0] sprite2_pxl = spr2_alp_present ? sprite2_alp_pxl : sprite2_opq_pxl;
+// Pixel opaco dello STESSO chip che sta sotto a quello trasparente.
+wire        spr2_under_opq = spr2_alp_present && (sprite2_opq_pxl[3:0] != 4'd0);
+wire [11:0] spr2_under_pal_idx = 12'h700 + {3'd0, sprite2_opq_pxl[7:4], sprite2_opq_pxl[3:0]};
 
 // Sprite chip0 (sprites1): MAME GFXDECODE 0x500, 32 banks x 16 colors.
 // MAME mixer: pal_idx = 0x500 + (pix1 & 0x1ff) dove pix1 = {color[7:0], pen[3:0]}
@@ -1566,7 +1581,20 @@ always @(*) begin
 end
 
 // chip1 sopra chip0 se spri2 > spri1 (MAME default).
-wire chip1_over_chip0 = (spri2 > spri1);
+//
+// ECCEZIONE dalla PROM di priorita' della scheda (kj-00.15n, blocco del modo 0;
+// il gioco usa ANCHE altri modi e il bit 3 - fine livello, boss - quindi questa
+// eccezione vale solo quando priority_reg[2:0] == 0).
+// Con entrambi gli sprite davanti (bit10 = 0 su tutti e due) la tabella dice
+// "si vedono entrambi", TRANNE quando pix1 bit9 = 0 e pix2 bit9 = 1.
+// MAME invece calcola spri1 = 32 (perche' p1 in {0,1} finisce nel ramo else) e
+// spri2 = 16 (perche' p2 = 1 entra in "else if (pix2 & 0x600)"): con bit9 = 1 su
+// entrambi la condizione spri2 > spri1 e' falsa e il pixel del chip 1 viene
+// buttato via. Sulla scheda quel pixel si vede.
+// Decodifica e prove: docs/50_prom_priorita_kj00.md.
+wire prom0_both_front  = (pri == 3'd0) && !spr_pri[1] && !spr2_pri[1];
+wire prom0_chip0_alone = ~spr_pri[0] & spr2_pri[0];
+wire chip1_over_chip0  = prom0_both_front ? ~prom0_chip0_alone : (spri2 > spri1);
 
 // === MAME priority bitmap (bg_pri) per sprite vs playfield ===
 // MAME boogwing.cpp:437-471: dopo screen.priority().fill(0), ogni tilemap_draw
@@ -1757,6 +1785,13 @@ always @(*) begin
 	alpha_idx_r = {2'd0, spr2_color[3:0]};   // default: get_alpha(pix2>>4 & 0xf)
 	if (pix2_bit8) begin
 		if (pix2_bit11) begin
+			// PROVATO A TOGLIERLA E RIMESSA (2026-09-23): boogwing.cpp:309 dichiara
+			// opaco il pixel col bit 3 del pen acceso senza leggere la LUT dell'ACE.
+			// Sembrava una semplificazione dell'emulatore da scavalcare, ma il
+			// confronto a schermo con MAME dice il contrario: senza, le esplosioni
+			// diventano brunastre e trasparenti dove in MAME sono piene e brillanti.
+			// Resta com'e'. La sparizione di bandiera/power-up sotto il fumo NON
+			// viene da qui: e' priorita' fra i due chip sprite, non alpha.
 			if (pix2_bit3) begin
 				alpha_is_const_ff = 1'b1;     // alpha2 = 0xff (opaque)
 			end else begin
@@ -1808,8 +1843,12 @@ always @(posedge clk) begin
 		top_pal_idx_r <= spr2_pal_idx;
 		if (spr2_blend) begin
 			blend_en_r    <= 1'b1;
-			// "Sotto" = chip0 se visibile/above_bg, altrimenti il tmap layer (= vedi BG attraverso).
-			bot_pal_idx_r <= chip0_drawn ? spr_pal_idx : tmap_pal_idx;
+			// "Sotto" = nell'ordine: il pixel OPACO dello stesso chip1 se c'e'
+			// (il power-up/l'elefante coperti dal fumo), poi chip0 se visibile,
+			// infine il tmap layer (= vedi BG attraverso).
+			bot_pal_idx_r <= spr2_under_opq ? spr2_under_pal_idx
+			               : chip0_drawn    ? spr_pal_idx
+			                                : tmap_pal_idx;
 			pixel_alpha_r <= spr2_alpha;
 		end
 		// Mode 3 shadow: src=shadow (top), dst=sprite (bot). sub_blend8(src,dst,a)=dst-src*a.
@@ -1897,32 +1936,6 @@ wire [15:0] fade_mode = ace_regs[6'h26];
 wire        fade_active = (fade_st_r | fade_st_g | fade_st_b) != 8'd0;
 wire        fade_add    = (fade_mode == 16'h1000);   // additive; altrimenti multiplicative
 
-function [7:0] fade8(input [7:0] c, input [7:0] pt, input [7:0] st, input add);
-	reg signed [16:0] prod;       // (pt-c)*st, signed, range [-65025, 65025]
-	reg        [15:0] mag;        // |prod|
-	reg        [31:0] qmul;       // mag * 32897
-	reg signed [9:0]  q;          // quoziente con segno (trunc verso zero)
-	reg signed [9:0]  res;
-	reg        [9:0]  asum;
-	begin
-		if (add) begin
-			asum  = {2'd0, c} + {2'd0, st};
-			fade8 = asum[9:8] != 2'd0 ? 8'hFF : asum[7:0];
-		end else begin
-			prod = ($signed({1'b0, pt}) - $signed({1'b0, c})) * $signed({1'b0, st});
-			mag  = prod[16] ? (~prod[15:0] + 16'd1) : prod[15:0];   // |prod|
-			qmul = mag * 32'd32897;
-			q    = prod[16] ? -$signed({1'b0, qmul[31:23]}) : $signed({1'b0, qmul[31:23]});
-			res  = $signed({2'b0, c}) + q;
-			fade8 = res[9] ? 8'd0 : (res > 10'sd255 ? 8'hFF : res[7:0]);
-		end
-	end
-endfunction
-
-// Fade COMBINATORIO (0 stage extra): top_color/bot_color restano allo stesso stage del lookup
-// pal_buf -> NON aggiunge ritardo pipeline -> NESSUNO shift dei layer. (La versione registrata
-// aggiungeva +1 stage non compensato dal timing video -> shiftava BG1/FG0/FG1 di 1 pixel.)
-//
 // Palette RAW vs FADED (deco_ace.cpp:175-198): la palette deco_ace ha 4096 pen:
 //   0x000-0x7FF = palette CON fade (set_pen_color(i)).
 //   0x800-0xFFF = stesse entry RAW, SENZA fade (set_pen_color(i+2048)).
@@ -1933,25 +1946,8 @@ endfunction
 // Il bit 11 dell'indice (0x800) marca "raw" = bypass del fade, PER-PIXEL su top e bot separati
 // (come MAME: l'offset 0x800 e' per-sorgente, NON globale). Senza questo il testo (idx >=0x800)
 // veniva fadato -> annerito/confuso con lo sfondo -> yes/no invisibile.
-wire top_is_raw = top_pal_idx_r[11] | priority_reg[3];
-wire bot_is_raw = bot_pal_idx_r[11] | priority_reg[3];
-reg [23:0] top_color, bot_color;
-always @(*) begin
-	if (fade_active && !top_is_raw) begin
-		top_color = {fade8(top_color_raw[23:16], fade_pt_b, fade_st_b, fade_add),
-		             fade8(top_color_raw[15:8],  fade_pt_g, fade_st_g, fade_add),
-		             fade8(top_color_raw[7:0],   fade_pt_r, fade_st_r, fade_add)};
-	end else begin
-		top_color = top_color_raw;
-	end
-	if (fade_active && !bot_is_raw) begin
-		bot_color = {fade8(bot_color_raw[23:16], fade_pt_b, fade_st_b, fade_add),
-		             fade8(bot_color_raw[15:8],  fade_pt_g, fade_st_g, fade_add),
-		             fade8(bot_color_raw[7:0],   fade_pt_r, fade_st_r, fade_add)};
-	end else begin
-		bot_color = bot_color_raw;
-	end
-end
+wire top_fade = fade_active & ~(top_pal_idx_r[11] | priority_reg[3]);
+wire bot_fade = fade_active & ~(bot_pal_idx_r[11] | priority_reg[3]);
 
 // Alpha factor — MAME deco_ace.cpp get_alpha():
 //   alpha = m_ace_ram[val] & 0xff;
@@ -1965,8 +1961,8 @@ wire [7:0]  ace_alpha     = (ace_alpha_byte > 8'h20) ? 8'h80
                           : (ace_alpha_sub[10] ? 8'd0 : ace_alpha_sub[7:0]);
 
 // Blend stage: dst = src*alpha + dst*(255-alpha) (per canale, /256).
-// blend_en_r ritardato 1 ck per allinearsi al lookup pal_buf (il fade ora e' combinatorio,
-// non aggiunge stage -> 1 ck come prima del fade).
+// blend_en_r ritardato 1 ck per allinearsi al lookup pal_buf (top/bot_color_raw): da li'
+// viaggia nella pipeline colore insieme al dato.
 reg        blend_en_d;
 reg        sub_blend_d;
 reg [7:0]  alpha_d;
@@ -1974,53 +1970,134 @@ always @(posedge clk) blend_en_d  <= blend_en_r;
 always @(posedge clk) sub_blend_d <= sub_blend_r;
 always @(posedge clk) alpha_d     <= pixel_alpha_r;
 
-// MAME alpha_blend_r32 convention: result = (src * alpha + dst * (256 - alpha)) >> 8.
-// Quando alpha=255: result = (src*255 + dst*1) / 256 ≈ src (quasi opaque).
-// Quando alpha=0:   result = dst (fully transparent → strato sotto).
-// a_inv è 9-bit per gestire 256 (alpha=0 → a_inv=256, src=0, dst*256 >> 8 = dst).
-function [7:0] blend8(input [7:0] src, input [7:0] dst, input [7:0] a);
-	reg [16:0] s, d, sum;
-	reg [8:0]  a_inv;
+// ============================================================================
+// CATENA COLORE PIPELINATA: fade DECO_ACE + blend, 5 registri a OGNI clock.
+// Prima fade e blend erano combinatori dalla BRAM palette al pin: 29 ns (2 moltiplicatori
+// del fade + 1 del blend) in un ciclo da 10.4 -> setup -20 ns sul clock del core.
+// L'uscita e' ESATTAMENTE quella combinatoria di prima ritardata di 5 clk: ogni segnale
+// che la accompagna (flag raw/fade, modo add, blend_en/sub/alpha, parametri del fade)
+// viene preso nello STESSO istante del colore (stadio A) e viaggia con lui.
+// Latenza da hcnt all'uscita: lb read, lb_rd, *_pal_idx_r, *_color_raw = 4, + 5 = 9 clk.
+// Un pixel dura 14 clk e sys campiona nel ciclo di ce_pix (il 14esimo): 9 < 14 -> viene
+// campionato lo stesso pixel di prima (HDMI e analogico invariati, nessuno shift dei
+// layer: passano tutti dalla stessa pipeline).
+//
+// Formule MAME invariate, bit per bit:
+//  fade mult (0x1100): c = clamp(0,255, c + ((fadept - c) * fadeps) / 255)
+//    /255 esatto = (|prod| * 32897) >> 23, quoziente troncato verso zero
+//  fade add  (0x1000): c = min(c + fadeps, 255)
+//  alpha_blend_r32: (src * alpha + dst * (256 - alpha)) >> 8
+//  sub_blend_r32 (boogwing.cpp:180-188): (inv_src * alpha + dst * (256 - alpha)) >> 9,
+//    inv_src = 0xff - src; mai sotto zero (la sottrazione pura clampava a NERO).
+//  Mapping: dst = bot_color (BG1), src = top_color (FG0 ombra) - MAME line 408.
+// Stadi: A = (pt-c)*st e somma satura del modo add | B = |prod|/255 |
+//        C = colore fadato | D = prodotti del blend | E = somma, scelta, uscita.
+// ============================================================================
+wire [23:0] fade_pt24 = {fade_pt_b, fade_pt_g, fade_pt_r};   // stesso ordine {B,G,R}
+wire [23:0] fade_st24 = {fade_st_b, fade_st_g, fade_st_r};
+
+function signed [16:0] fade_prod(input [7:0] c, input [7:0] pt, input [7:0] st);
+	fade_prod = ($signed({1'b0, pt}) - $signed({1'b0, c})) * $signed({1'b0, st});
+endfunction
+
+function [7:0] fade_add8(input [7:0] c, input [7:0] st);
+	reg [9:0] asum;
 	begin
-		a_inv = 9'd256 - {1'b0, a};
-		s = src * a;
-		d = dst * a_inv;
-		sum = s + d;
-		blend8 = sum[15:8];
+		asum      = {2'd0, c} + {2'd0, st};
+		fade_add8 = asum[9:8] != 2'd0 ? 8'hFF : asum[7:0];
 	end
 endfunction
 
-// MAME sub_blend_r32 (boogwing.cpp:180-188): INVERTE la source (s ^= 0xffffff), poi
-// blend tra src_invertita e dst con shift >>9:
-//   result = (inv_src * level + dst * (256 - level)) >> 9    (level = alpha)
-// Output SEMPRE in range, mai sotto zero (la sottrazione pura clampava a NERO -> macchie
-// nere sul fumo/ombra dove src chiaro). Questa replica MAME 1:1.
-function [7:0] sub_blend8(input [7:0] src, input [7:0] dst, input [7:0] a);
-	reg [7:0]  inv;
-	reg [16:0] s, d, sum;
+function [8:0] fade_qmag(input [16:0] prod);   // |prod| / 255 esatto
+	reg [15:0] mag;
+	reg [31:0] qmul;
 	begin
-		inv = 8'hff - src;                      // source invertita
-		s   = inv * a;                          // src_inv * level
-		d   = dst * (9'd256 - {1'b0, a});       // dst * (256 - level)
-		sum = s + d;
-		sub_blend8 = sum[16:9];                 // >> 9
+		mag       = prod[16] ? (~prod[15:0] + 16'd1) : prod[15:0];
+		qmul      = mag * 32'd32897;
+		fade_qmag = qmul[31:23];
 	end
 endfunction
 
-// dst = top_color (= BG sotto), src = bot_color (= ombra layer sopra) — wait,
-// re-check: in mio "top_pal_idx_r = bg2a_pal_idx" (= FG0 ombra) e "bot = BG1".
-// In MAME line 408: alpha_blend_r32(dstline[x] = BG, pix3 = FG0). dst=BG, src=FG0.
-// Mio mapping: dst = bot_color (= BG1), src = top_color (= FG0 ombra). Quindi
-// sub_blend8(src=top, dst=bot, a).
-wire [7:0] mix_b = blend_en_d ? (sub_blend_d ? sub_blend8(top_color[23:16], bot_color[23:16], alpha_d)
-                                              : blend8    (top_color[23:16], bot_color[23:16], alpha_d))
-                              : top_color[23:16];
-wire [7:0] mix_g = blend_en_d ? (sub_blend_d ? sub_blend8(top_color[15:8],  bot_color[15:8],  alpha_d)
-                                              : blend8    (top_color[15:8],  bot_color[15:8],  alpha_d))
-                              : top_color[15:8];
-wire [7:0] mix_r = blend_en_d ? (sub_blend_d ? sub_blend8(top_color[7:0],   bot_color[7:0],   alpha_d)
-                                              : blend8    (top_color[7:0],   bot_color[7:0],   alpha_d))
-                              : top_color[7:0];
+function [7:0] fade_fin(input [7:0] c, input neg, input [8:0] qmag);
+	reg signed [9:0] q, res;
+	begin
+		q        = neg ? -$signed({1'b0, qmag}) : $signed({1'b0, qmag});
+		res      = $signed({2'b0, c}) + q;
+		fade_fin = res[9] ? 8'd0 : (res > 10'sd255 ? 8'hFF : res[7:0]);
+	end
+endfunction
+
+// Stadio A
+reg [23:0] ta_c, ba_c, ta_add, ba_add;
+reg [50:0] ta_prod, ba_prod;                 // 3 x 17
+reg        ta_fade, ba_fade, a_add, a_blend, a_sub;
+reg [7:0]  a_alpha;
+// Stadio B
+reg [23:0] tb_c, bb_c, tb_add, bb_add;
+reg [26:0] tb_q, bb_q;                       // 3 x 9
+reg [2:0]  tb_neg, bb_neg;
+reg        tb_fade, bb_fade, b_add, b_blend, b_sub;
+reg [7:0]  b_alpha;
+// Stadio C
+reg [23:0] tc_col, bc_col;
+reg        c_blend, c_sub;
+reg [7:0]  c_alpha;
+// Stadio D
+reg [50:0] d_s, d_d;                         // 3 x 17
+reg [23:0] d_top;
+reg        d_blend, d_sub;
+// Stadio E
+reg [23:0] rgb_q;                            // {R,G,B}
+
+integer ch;
+always @(posedge clk) begin
+	// A
+	ta_c    <= top_color_raw;  ba_c    <= bot_color_raw;
+	ta_fade <= top_fade;       ba_fade <= bot_fade;      a_add <= fade_add;
+	a_blend <= blend_en_d;     a_sub   <= sub_blend_d;   a_alpha <= alpha_d;
+	for (ch = 0; ch < 3; ch = ch + 1) begin
+		ta_prod[ch*17 +: 17] <= fade_prod(top_color_raw[ch*8 +: 8], fade_pt24[ch*8 +: 8], fade_st24[ch*8 +: 8]);
+		ba_prod[ch*17 +: 17] <= fade_prod(bot_color_raw[ch*8 +: 8], fade_pt24[ch*8 +: 8], fade_st24[ch*8 +: 8]);
+		ta_add[ch*8 +: 8]    <= fade_add8(top_color_raw[ch*8 +: 8], fade_st24[ch*8 +: 8]);
+		ba_add[ch*8 +: 8]    <= fade_add8(bot_color_raw[ch*8 +: 8], fade_st24[ch*8 +: 8]);
+	end
+	// B
+	tb_c    <= ta_c;     bb_c    <= ba_c;
+	tb_add  <= ta_add;   bb_add  <= ba_add;
+	tb_fade <= ta_fade;  bb_fade <= ba_fade;  b_add <= a_add;
+	b_blend <= a_blend;  b_sub   <= a_sub;    b_alpha <= a_alpha;
+	for (ch = 0; ch < 3; ch = ch + 1) begin
+		tb_q[ch*9 +: 9] <= fade_qmag(ta_prod[ch*17 +: 17]);
+		bb_q[ch*9 +: 9] <= fade_qmag(ba_prod[ch*17 +: 17]);
+		tb_neg[ch]      <= ta_prod[ch*17 + 16];
+		bb_neg[ch]      <= ba_prod[ch*17 + 16];
+	end
+	// C
+	c_blend <= b_blend;  c_sub <= b_sub;  c_alpha <= b_alpha;
+	for (ch = 0; ch < 3; ch = ch + 1) begin
+		tc_col[ch*8 +: 8] <= !tb_fade ? tb_c[ch*8 +: 8]
+		                   : b_add    ? tb_add[ch*8 +: 8]
+		                   :            fade_fin(tb_c[ch*8 +: 8], tb_neg[ch], tb_q[ch*9 +: 9]);
+		bc_col[ch*8 +: 8] <= !bb_fade ? bb_c[ch*8 +: 8]
+		                   : b_add    ? bb_add[ch*8 +: 8]
+		                   :            fade_fin(bb_c[ch*8 +: 8], bb_neg[ch], bb_q[ch*9 +: 9]);
+	end
+	// D
+	d_top <= tc_col;  d_blend <= c_blend;  d_sub <= c_sub;
+	for (ch = 0; ch < 3; ch = ch + 1) begin
+		d_s[ch*17 +: 17] <= (c_sub ? 8'hff - tc_col[ch*8 +: 8] : tc_col[ch*8 +: 8]) * c_alpha;
+		d_d[ch*17 +: 17] <= bc_col[ch*8 +: 8] * (9'd256 - {1'b0, c_alpha});
+	end
+end
+
+// E: somma dei prodotti, >>8 (alpha) o >>9 (sub), oppure top diretto se niente blend.
+wire [16:0] e_sum_r = d_s[16:0]  + d_d[16:0];
+wire [16:0] e_sum_g = d_s[33:17] + d_d[33:17];
+wire [16:0] e_sum_b = d_s[50:34] + d_d[50:34];
+always @(posedge clk)
+	rgb_q <= !d_blend ? {d_top[7:0], d_top[15:8], d_top[23:16]}
+	       :  d_sub   ? {e_sum_r[16:9], e_sum_g[16:9], e_sum_b[16:9]}
+	       :            {e_sum_r[15:8], e_sum_g[15:8], e_sum_b[15:8]};
 
 // === DEBUG overlay: 8 valori 16-bit hex in alto. Riga0: priority | c1_pf1_x | c1_pf1_y | c1_pf2_x
 //     Riga1: c1_pf2_y | c1_ctrl5 | c1_ctrl6 | (riserva=priority). Per diagnosi combine 8bpp. ===
@@ -2083,9 +2160,9 @@ vram_debug_overlay u_dbg_overlay (
 	.text_color(dbg_text_color)
 );
 
-// rgb_out: {R, G, B} (video_r = rgb[23:16]). Overlay debug on-top.
-// assign rgb_out = dbg_text_on ? dbg_text_color : {mix_r, mix_g, mix_b};
-assign rgb_out = {mix_r, mix_g, mix_b};
+// rgb_out: {R, G, B} (video_r = rgb[23:16]), uscita registrata della pipeline colore.
+// assign rgb_out = dbg_text_on ? dbg_text_color : rgb_q;
+assign rgb_out = rgb_q;
 
 // =====================================================================
 // AUDIO subsystem (boogwings_audio.sv)
@@ -2172,6 +2249,7 @@ boogwings_audio #(.SS_HUC_RAM_IDX(SS_IDX_HUC_RAM), .SS_HUC_CPU_IDX(SS_IDX_HUC_CP
 	.osd_sel_fm     (osd_sel_fm),
 	.osd_sel_oki0   (osd_sel_oki0),
 	.osd_sel_oki1   (osd_sel_oki1),
+	.osd_presence   (osd_presence),
 	.audio_l        (audio_l),
 	.audio_r        (audio_r),
 	.ss_huc_ram     (ssb[SS_IDX_HUC_RAM]),
@@ -2398,8 +2476,16 @@ reg         ioctl_wr_prev_ddr;
 wire [22:0] spr_src_off = ioctl_addr[22:0] - SPRITE_DL_LO[22:0];   // 0..8MB
 wire [1:0]  spr_chip_reg = spr_src_off[22:21];                      // 00=c0LO 01=c0HI 10=c1LO 11=c1HI
 wire [20:0] spr_off_in_region = spr_src_off[20:0];                  // 0..2MB byte addr
+// HALF-ADIACENTE (2026-09-18, come Night Slashers): la word sorgente w =
+// off_in_region[20:1] = {code, half, row[3:0]} va scritta al gruppo DDR
+// {code, row, half} (bit 4 in fondo), che e' l'indirizzo chiesto da bw_sprites
+// ({code, row_use, half_use}): le due meta' A/B di una riga stanno adiacenti in
+// DDR e la fetch della B trova la riga gia' aperta. Stesso numero di byte,
+// solo l'ordine dei gruppi dentro il blocco da 32.
+wire [19:0] spr_w   = spr_off_in_region[20:1];
+wire [19:0] spr_w_s = {spr_w[19:5], spr_w[3:0], spr_w[4]};
 wire [22:0] spr_dst_off = (spr_chip_reg[1] ? 23'h400000 : 23'h000000)  // chip base
-                        + ({1'b0, spr_off_in_region, 1'b0})            // 2*off_in_region
+                        + ({1'b0, spr_w_s, 2'b00})                     // 4*gruppo (half-adiacente)
                         + (spr_chip_reg[0] ? 23'd2 : 23'd0);           // LO vs HI offset
 
 // Write diretta DDR3 download (no pending queue).
@@ -2824,6 +2910,7 @@ wire        ss_ui_load = ss_load;
 wire        ss_din_en, ss_irq, ss_reset, ss_pause, ss_cpu_exec;
 wire [15:0] ss_din_data;
 wire        ss_do_save, ss_do_load;   // pulse verso memory_stream (da ss_m68k)
+wire        ss_slot_empty;            // load su sotto-slot mai scritto -> restore annullato
 wire        ss_restore_done;          // pulse: restore finito -> riavvia DMA palette (ricostruisce pal_buf)
 wire [3:0]  ss_state_dbg;
 
@@ -2842,6 +2929,7 @@ ss_m68k #(.SS_GLOB_IDX(SS_IDX_GLOBAL)) u_ss_m68k (
 	.ss_mem_write (ss_do_save),
 	.ss_mem_read  (ss_do_load),
 	.ss_busy      (ss_busy),
+	.slot_empty   (ss_slot_empty),
 	.ss_glob      (ssb[SS_IDX_GLOBAL]),
 	.ss_din_en    (ss_din_en),
 	.ss_din_data  (ss_din_data),
@@ -2885,29 +2973,49 @@ save_state_data #(.COUNT(SS_MS_COUNT)) u_save_state (
 	.write_start(ss_do_save),
 	.index      (ss_slot),
 	.busy       (ss_busy),
+	.slot_empty (ss_slot_empty),
 	.ssbus      (ssbus)
 );
 
-// Sprite renderer SHARED (1 istanza per 2 chip, risparmio ALM).
+// Sprite renderer: bw_sprites (stesso motore di Night Slashers / Tattoo), DUE istanze, una per
+// chip, come i due DECO52 veri. Porta a BW il lavoro anti-glitch di NS: scan
+// parallelo, scan-ombra con FIFO match, draw disaccoppiato con prefetch fra
+// sprite, ring elastico a 12 buffer (consumo solo a hbl), latch degli arrivi.
+// SPR0_5BPP=0 = formato BW (4bpp, pxl 12 bit). Il layout DDR half-adiacente
+// e' applicato al download (spr_dst_off). Ogni istanza usa SOLO le sue porte:
+// buffer e logica dell'altro chip vengono spazzati in sintesi.
 // sprite_pxl / sprite2_pxl dichiarati sopra (forward use).
-boogwings_sprites u_sprites (
+wire [12:0] sprite_pxl13;
+assign sprite_pxl = sprite_pxl13[11:0];   // [12] = 0 con SPR0_5BPP=0
+
+bw_sprites #(.SPR0_5BPP(0), .CHIP_ONLY(2'b01)) u_sprites (
 	.clk(clk), .reset(reset),
 	.sram0_addr(spr_render_addr),
 	.sram0_data(spr_render_data),
-	.sram1_addr(spr2_render_addr),
-	.sram1_data(spr2_render_data),
+	.sram1_addr(),
+	.sram1_data(16'd0),
 	.rom0_addr (sprite_romaddr),
 	.rom0_req  (sprite_romreq),
 	.rom0_data (sprite_romdata),
 	.rom0_valid(sprite_romvalid),
-	.rom1_addr (sprite2_romaddr),
-	.rom1_req  (sprite2_romreq),
-	.rom1_data (sprite2_romdata),
-	.rom1_valid(sprite2_romvalid),
-	.render_x  (render_x_flip), .render_y(render_y_flip),
+	.rom1_addr (),
+	.rom1_req  (),
+	.rom1_data (32'd0),
+	.rom1_valid(1'b0),
+	.rom0_p4_addr (),
+	.rom0_p4_req  (),
+	.rom0_p4_data (8'd0),
+	.rom0_p4_valid(1'b0),
+	// Coordinate GREZZE: il flip degli sprite lo fa bw_sprites (flipscreen_spr
+	// = ~flip_screen -> x=304-x, y=240-y, mult=-16), nello stesso spazio della
+	// bitmap MAME. Passargli render_*_flip = doppio flip, i due si annullano e
+	// gli sprite restano dritti (spostati di 15 px). Il tilegen invece le vuole
+	// flippate: li' il flip lo fa solo questo top.
+	.render_x  (render_x), .render_y(render_y),
 	.hblank_in (hblank_in),
 	.vblank_in (vblank_in),
 	.ce_pix    (ce_pix),
+	.pause_in  (paused_safe),
 	.flip_screen(flip_screen),
 	.osd_spr_swap_hl(osd_spr_swap_hl),
 	.osd_spr_brev8  (osd_spr_brev8),
@@ -2926,8 +3034,60 @@ boogwings_sprites u_sprites (
 	.osd_spr_w_offset_first(osd_spr_w_offset_first),
 	.osd_spr_w_code_swap   (osd_spr_w_code_swap),
 	.osd_spr_w_offset      (osd_spr_w_offset),
-	.pxl0      (sprite_pxl),
-	.pxl1      (sprite2_pxl)
+	.pxl0      (sprite_pxl13),
+	.pxl1      (),
+	.pxl1_alpha()
+);
+
+bw_sprites #(.SPR0_5BPP(0), .CHIP_ONLY(2'b10)) u_sprites_c1 (
+	.clk(clk), .reset(reset),
+	.sram0_addr(),
+	.sram0_data(16'd0),
+	.sram1_addr(spr2_render_addr),
+	.sram1_data(spr2_render_data),
+	.rom0_addr (),
+	.rom0_req  (),
+	.rom0_data (32'd0),
+	.rom0_valid(1'b0),
+	.rom1_addr (sprite2_romaddr),
+	.rom1_req  (sprite2_romreq),
+	.rom1_data (sprite2_romdata),
+	.rom1_valid(sprite2_romvalid),
+	.rom0_p4_addr (),
+	.rom0_p4_req  (),
+	.rom0_p4_data (8'd0),
+	.rom0_p4_valid(1'b0),
+	// Coordinate GREZZE: il flip degli sprite lo fa bw_sprites (flipscreen_spr
+	// = ~flip_screen -> x=304-x, y=240-y, mult=-16), nello stesso spazio della
+	// bitmap MAME. Passargli render_*_flip = doppio flip, i due si annullano e
+	// gli sprite restano dritti (spostati di 15 px). Il tilegen invece le vuole
+	// flippate: li' il flip lo fa solo questo top.
+	.render_x  (render_x), .render_y(render_y),
+	.hblank_in (hblank_in),
+	.vblank_in (vblank_in),
+	.ce_pix    (ce_pix),
+	.pause_in  (paused_safe),
+	.flip_screen(flip_screen),
+	.osd_spr_swap_hl(osd_spr_swap_hl),
+	.osd_spr_brev8  (osd_spr_brev8),
+	.osd_spr_nibsw  (osd_spr_nibsw),
+	.osd_spr_bs_ab  (osd_spr_bs_ab),
+	.osd_spr_msb_first   (osd_spr_msb_first),
+	.osd_spr_half_inv    (osd_spr_half_inv),
+	.osd_spr_half_eff_inv(osd_spr_half_eff_inv),
+	.osd_spr_row_inv     (osd_spr_row_inv),
+	.osd_spr_plane_inv   (osd_spr_plane_inv),
+	.osd_spr_p0_src      (osd_spr_p0_src),
+	.osd_spr_p1_src      (osd_spr_p1_src),
+	.osd_spr_p2_src      (osd_spr_p2_src),
+	.osd_spr_p3_src      (osd_spr_p3_src),
+	.osd_spr_w_swap_pos    (osd_spr_w_swap_pos),
+	.osd_spr_w_offset_first(osd_spr_w_offset_first),
+	.osd_spr_w_code_swap   (osd_spr_w_code_swap),
+	.osd_spr_w_offset      (osd_spr_w_offset),
+	.pxl0      (),
+	.pxl1      (sprite2_opq_pxl),
+	.pxl1_alpha(sprite2_alp_pxl)
 );
 
 // ioctl_wait: backpressure verso HPS durante DDR3 write.

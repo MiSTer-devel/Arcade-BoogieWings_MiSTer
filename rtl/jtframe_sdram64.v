@@ -171,6 +171,21 @@ assign {next_ba, next_cmd, next_a } =
                        bg[1] ? { 2'd1, bx1_cmd, bx1_a } :
                                { 2'd0, bx0_cmd, bx0_a } )))));
 
+// TIMING: `next_cmd==CMD_ACTIVE` valutato IN PARALLELO al mux di priorita' invece
+// che sulla sua uscita. Scegliere-e-confrontare da' lo stesso identico bit di
+// confrontare-e-scegliere (il mux seleziona una sola sorgente), ma cosi' i
+// confronti stanno sulle uscite dei banchi e la coda del cammino perde i livelli
+// del mux. Era quella coda a rendere negativi SOLO sdram_a[12:11] (mai [10:0],
+// che dal mux vanno dritti al registro). Portato da Night Slashers.
+wire next_is_act =
+        init    ? (init_cmd==CMD_ACTIVE) : (
+        rfshing ? (rfsh_cmd==CMD_ACTIVE) : (
+        prog_en ? (pre_cmd ==CMD_ACTIVE) : (
+        bg[3]   ? (bx3_cmd ==CMD_ACTIVE) : (
+        bg[2]   ? (bx2_cmd ==CMD_ACTIVE) : (
+        bg[1]   ? (bx1_cmd ==CMD_ACTIVE) :
+                  (bx0_cmd ==CMD_ACTIVE) )))));
+
 assign prio     = prio_lfsr[1:0];
 assign mask_mux = prog_en ? prog_dsn :
                   (bg[3] && BA3_WEN) ? ba3_dsn :
@@ -226,7 +241,7 @@ always @(posedge clk) begin
     sdram_din <= prog_en ? prog_din : din;
 `endif
     if( MISTER ) begin
-        if( next_cmd==CMD_ACTIVE )
+        if( next_is_act )
             sdram_a[12:11] <= next_a[12:11];
         else
             sdram_a[12:11] <= wr_cycle ? mask_mux : 2'd0;

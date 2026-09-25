@@ -24,7 +24,7 @@ module savestate_ui #(parameter INFO_TIMEOUT_BITS)
     input            joyStart,
     input            joyRewind,
     input            rewindEnable,
-    input      [1:0] status_slot,
+    input      [4:0] status_slot,   // 32 slot
     input            autoincslot,
     input      [1:0] OSD_saveload,
     output reg       ss_save,
@@ -32,10 +32,10 @@ module savestate_ui #(parameter INFO_TIMEOUT_BITS)
     output reg       ss_info_req,
     output reg [7:0] ss_info,
     output reg       statusUpdate,
-    output     [1:0] selected_slot
+    output     [4:0] selected_slot  // 32 slot: [4:3]=regione (file .ss1-.ss4), [2:0]=sotto-slot
 );
 
-reg [1:0] ss_base = 0;
+reg [4:0] ss_base = 0;
 
 reg lastRight  = 1'b0;
 reg lastLeft   = 1'b0;
@@ -45,7 +45,9 @@ reg lastUp     = 1'b0;
 reg [(INFO_TIMEOUT_BITS-1):0] InfoWaitcnt = 0;
 
 reg        slotswitched   = 1'b0;
-reg [1:0]  lastOSDsetting = 2'b0;
+// Deve essere largo quanto status_slot: a 2 bit il confronto con un valore a
+// 5 bit e' sempre vero da slot 4 in su, e statusUpdate resta incollato alto.
+reg [4:0]  lastOSDsetting = 5'b0;
 
 assign selected_slot = ss_base;
 
@@ -99,7 +101,7 @@ always @(posedge clk) begin
                 InfoWaitcnt <= 25'b0;
             end
             // switch slot
-            if (joyRight & ~lastRight & ss_base < 3) begin
+            if (joyRight & ~lastRight & ss_base < 5'd31) begin
                 ss_base      <= ss_base + 1'd1;
                 statusUpdate <= 1'b1;
                 slotswitched <= 1'b1;

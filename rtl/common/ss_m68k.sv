@@ -46,6 +46,7 @@ module ss_m68k #(
 	output reg         ss_mem_write,  // pulse: avvia il save su DDR
 	output reg         ss_mem_read,   // pulse: avvia il load da DDR
 	input  wire        ss_busy,       // memory_stream busy
+	input  wire        slot_empty,    // 1 = sotto-slot mai scritto: NON applicare il restore
 
 	// Stato globale SSP via ssbus (SSIDX dedicato)
 	ssbus_if.slave     ss_glob,
@@ -224,6 +225,12 @@ always @(posedge clk) begin
 		SST_RESTORE_WAIT_READ: begin
 			if (ss_busy & ss_mem_read) begin
 				ss_mem_read <= 1'b0;
+			end else if (~ss_busy & ~ss_mem_read & slot_empty) begin
+				// Sotto-slot mai scritto: memory_stream non ha applicato NIENTE.
+				// Tornare a IDLE significa gioco intatto; proseguire farebbe reset
+				// CPU + reset-vector da uno stato stantio = partita rotta da un
+				// load a vuoto.
+				ss_state <= SST_IDLE;
 			end else if (~ss_busy & ~ss_mem_read) begin
 				ss_reset_vector[0] <= ss_restore_ssp[31:16];
 				ss_reset_vector[1] <= ss_restore_ssp[15:0];

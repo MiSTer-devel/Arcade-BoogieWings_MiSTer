@@ -145,17 +145,104 @@ module save_state_data #(parameter COUNT = 16)(
 
     input        read_start,
     input        write_start,
-    input  [1:0] index,
+    input  [4:0] index,        // 32 slot: [4:3]=regione (file .ss1-.ss4), [2:0]=sotto-slot
     output       busy,
+    output       slot_empty,   // load su sotto-slot mai scritto: non applicare nulla
 
     ssbus_if.master ssbus
 );
+
+// [32 SLOT] Il firmware Main gestisce SOLO 4 slot da ss_size: process_ss
+// (user_io.cpp) polla ogni ~1s i change-counter a base+i*ss_size (i=0..3),
+// scrive .ss1-.ss4 quando cambiano e al boot ricarica i file in DDR.
+// Per 32 slot persistenti con Main stock: 8 sotto-slot per regione.
+// Layout regione (2MB):
+//   +0x00            : header regione Main-facing {size_words[63:32], cnt[31:0]}
+//   +0x10 + k*0x3F000: sotto-slot k=0..7 (immagine memory_stream autonoma,
+//                      header proprio + stato ~165KB << 252KB)
+//   8 * 0x3F000 = 0x1F8000, piu' l'header: dentro i 2MB con 32KB di avanzo.
+// Save slot N: memory_stream scrive il sotto-slot; poi il mini-FSM qui sotto
+// aggiorna l'header di regione (cnt+1, size 0x7E002 word = payload da +8 a fine
+// sotto-slot 7) -> e' QUESTO che fa scrivere il file al Main: senza header
+// aggiornato il firmware non si accorge di niente e il .ss non viene salvato.
+// Load: lettura diretta del sotto-slot (i file sono gia' in DDR dal boot).
+wire [31:0] region_base = `SS_DDR_BASE_DEF + ({30'd0, index[4:3]} * 32'h00200000);
+wire [31:0] sub_addr    = region_base + 32'h00000010 + ({29'd0, index[2:0]} * 32'h0003F000);
+
+// ddr interno per memory_stream; mux sotto verso il ddr reale (mai attivi
+// insieme: il FSM header parte solo a stream concluso, busy resta alto).
+ddr_if ms_ddr();
+wire ms_busy;
+
+localparam H_IDLE=3'd0, H_RD=3'd1, H_RD_WAIT=3'd2, H_WR=3'd3, H_WR_WAIT=3'd4;
+reg [2:0]  hstate = H_IDLE;
+reg        hdr_pend = 0, saw_busy = 0;
+reg [31:0] hdr_base;
+reg [31:0] hdr_cnt;
+reg        h_acquire = 0, h_read = 0, h_write = 0;
+reg [31:0] h_addr;
+reg [63:0] h_wdata;
+wire       hdr_active = (hstate != H_IDLE);
+
+always @(posedge clk) begin
+    if (reset) begin
+        hstate <= H_IDLE; hdr_pend <= 0; saw_busy <= 0;
+        h_acquire <= 0; h_read <= 0; h_write <= 0;
+    end else begin
+        if (write_start) begin
+            hdr_pend <= 1; saw_busy <= 0; hdr_base <= region_base;
+        end
+        if (hdr_pend && ms_busy) saw_busy <= 1;
+        case (hstate)
+            H_IDLE: if (hdr_pend && saw_busy && !ms_busy) begin
+                hdr_pend  <= 0;
+                h_acquire <= 1;
+                hstate    <= H_RD;
+            end
+            H_RD: if (!ddr.busy) begin
+                h_read <= 1; h_addr <= hdr_base;
+                hstate <= H_RD_WAIT;
+            end
+            H_RD_WAIT: if (!ddr.busy) begin
+                h_read <= 0;
+                if (ddr.rdata_ready) begin
+                    hdr_cnt <= ddr.rdata[31:0];
+                    hstate  <= H_WR;
+                end
+            end
+            H_WR: if (!ddr.busy) begin
+                h_write <= 1; h_addr <= hdr_base;
+                h_wdata <= {32'h0007E002, hdr_cnt + 32'd1};
+                hstate  <= H_WR_WAIT;
+            end
+            H_WR_WAIT: if (!ddr.busy) begin
+                h_write <= 0; h_acquire <= 0;
+                hstate  <= H_IDLE;
+            end
+            default: hstate <= H_IDLE;
+        endcase
+    end
+end
+
+// mux verso il ddr reale
+assign ddr.acquire    = hdr_active ? h_acquire : ms_ddr.acquire;
+assign ddr.addr       = hdr_active ? h_addr    : ms_ddr.addr;
+assign ddr.wdata      = hdr_active ? h_wdata   : ms_ddr.wdata;
+assign ddr.read       = hdr_active ? h_read    : ms_ddr.read;
+assign ddr.write      = hdr_active ? h_write   : ms_ddr.write;
+assign ddr.burstcnt   = hdr_active ? 8'd1      : ms_ddr.burstcnt;
+assign ddr.byteenable = hdr_active ? 8'hFF     : ms_ddr.byteenable;
+assign ms_ddr.rdata       = ddr.rdata;
+assign ms_ddr.busy        = ddr.busy;
+assign ms_ddr.rdata_ready = ddr.rdata_ready;
+
+assign busy = ms_busy | hdr_pend | hdr_active;
 
 memory_stream #(.COUNT(COUNT)) memory_stream (
     .clk(clk),
     .reset(reset),
 
-    .ddr(ddr),
+    .ddr(ms_ddr),
 
     .read_req(ssbus.read),
     .read_data(ssbus.data_out),
@@ -164,15 +251,16 @@ memory_stream #(.COUNT(COUNT)) memory_stream (
     .write_req(ssbus.write),
     .write_data(ssbus.data),
 
-    .start_addr(`SS_DDR_BASE_DEF + (index * 32'h00200000)),
-    .length(32'h00200000),
+    .start_addr(sub_addr),
+    .length(32'h0003F000),
     .read_start(read_start),
     .write_start(write_start),
-    .busy(busy),
+    .busy(ms_busy),
 
     .chunk_select(ssbus.select),
     .chunk_address(ssbus.addr),
-    .query_req(ssbus.query)
+    .query_req(ssbus.query),
+    .slot_empty(slot_empty)
 );
 
 endmodule

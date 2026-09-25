@@ -105,10 +105,8 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/common/ss_m68k.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/common/ss_ddr_gate.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/common/savestate_ui.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/common/mame_warning_overlay.sv
-set_global_assignment -name SYSTEMVERILOG_FILE rtl/common/pause_overlay.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/common/pause_text.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/common/pause_font.sv
-set_global_assignment -name SYSTEMVERILOG_FILE rtl/common/analog_hsize.sv
 # === HUC6280 (sound CPU H6280) — TODO ===
 set_global_assignment -name QIP_FILE rtl/jt51/jt51.qip
 # === OKIM6295 (jt6295) — 2× istanze (oki0 + oki1) via DDR3 ===
@@ -118,9 +116,12 @@ set_global_assignment -name VERILOG_FILE rtl/jtframe/jtframe_mixer.v
 set_global_assignment -name VERILOG_FILE rtl/jtframe/jtframe_pole.v
 # === BoogieWings game-specific ===
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/boogwings/boogwings_top.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/boogwings/bw_sprites.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/boogwings/mix_eq.sv
+set_global_assignment -name VERILOG_FILE rtl/sound/jtframe_audio/jtframe_dual_ram.v
+set_global_assignment -name VERILOG_FILE rtl/sound/jtframe_audio/jtframe_fir_mono.v
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/boogwings/deco16ic.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/boogwings/deco16ic_jt.sv
-set_global_assignment -name SYSTEMVERILOG_FILE rtl/boogwings/boogwings_sprites.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/boogwings/boogwings_audio.sv
 # HUC6280 — uso VHDL nativo (NON Yosys-converted .v) per evitare bug converter
 set_global_assignment -name VHDL_FILE rtl/HUC6280/HUC6280_PKG.vhd
@@ -131,6 +132,7 @@ set_global_assignment -name VHDL_FILE rtl/HUC6280/HUC6280_MC.vhd
 set_global_assignment -name VHDL_FILE rtl/HUC6280/HUC6280_CPU.vhd
 set_global_assignment -name VHDL_FILE rtl/HUC6280/HUC6280.vhd
 set_global_assignment -name PRE_FLOW_SCRIPT_FILE "quartus_sh:sys/build_id.tcl"
+set_global_assignment -name POST_FLOW_SCRIPT_FILE "quartus_sh:sys/post_flow_rbf_date.tcl"
 set_location_assignment PIN_U9 -to ADC_CONVST
 set_location_assignment PIN_V10 -to ADC_SCK
 set_location_assignment PIN_AC4 -to ADC_SDI
